@@ -622,15 +622,20 @@ export async function getCurrentSessionUser(request: Request): Promise<SessionUs
   }
 }
 
-function mapPairedDeviceRoleToStaffRole(deviceRole: string): StaffRole | null {
-  switch (String(deviceRole || '').toUpperCase()) {
+export function mapPairedDeviceRoleToStaffRole(deviceRole: string): StaffRole | null {
+  switch (String(deviceRole || '').trim().toUpperCase()) {
     case 'ADMIN':
+    case 'OWNER':
       return 'OWNER';
+    case 'PATHOLOGIST':
+      return 'PATHOLOGIST';
     case 'OPERATOR':
     case 'TECHNICIAN':
       return 'TECHNICIAN';
     case 'RECEPTION':
       return 'RECEPTION';
+    case 'ACCOUNTANT':
+      return 'ACCOUNTANT';
     case 'VIEWER':
       return null;
     default:
@@ -762,44 +767,35 @@ export async function requireRole(
   }
 
   // Non-loopback request in SINGLE_USER mode without a staff session:
-  // Sensitive admin operations (e.g. /api/staff writes, /api/backup/session) strictly require loopback or OWNER session.
+  // Paired LAN devices act according to their assigned device role (default: ADMIN = full permissions
+  // unless restricted by the lab owner). Restricted devices are strictly blocked on sensitiveAdmin
+  // routes and outside their assigned role. Host-only physical routes (backup, share-desktop, host NIC)
+  // enforce strict loopback separately.
   const deviceToken =
     request.headers.get('x-device-token') ||
     extractCookieFromHeader(request.headers.get('cookie'), 'labryo_device_token');
   const deviceCheck = isDeviceTokenActive(deviceToken);
 
-  if (options?.sensitiveAdmin) {
-    if (!deviceCheck.active) {
-      return {
-        ok: false,
-        status: 401,
-        response: NextResponse.json(
-          {
-            success: false,
-            error: 'UNAUTHENTICATED',
-            message: 'يرجى تسجيل الدخول بحساب مدير المختبر أو تنفيذ العملية من الجهاز الرئيسي.',
-          },
-          { status: 401 }
-        ),
-      };
-    }
-    return {
-      ok: false,
-      status: 403,
-      response: NextResponse.json(
-        {
-          success: false,
-          error: 'FORBIDDEN_ADMIN_ONLY',
-          message: 'هذه العملية الإدارية مسموحة من الجهاز الرئيسي أو بحساب مدير المختبر (OWNER) فقط.',
-        },
-        { status: 403 }
-      ),
-    };
-  }
-
   if (deviceCheck.active && deviceCheck.device) {
     const isViewerDevice = String(deviceCheck.device.role || '').toUpperCase() === 'VIEWER';
     const mappedRole = mapPairedDeviceRoleToStaffRole(deviceCheck.device.role);
+    const isAdminDevice = mappedRole === 'OWNER';
+
+    if (options?.sensitiveAdmin && !isAdminDevice) {
+      return {
+        ok: false,
+        status: 403,
+        response: NextResponse.json(
+          {
+            success: false,
+            error: 'FORBIDDEN_ADMIN_ONLY',
+            message: 'صلاحية هذا الجهاز مقيّدة: هذه العملية الإدارية متاحة للجهاز الرئيسي أو للأجهزة ذات الصلاحية الكاملة فقط.',
+          },
+          { status: 403 }
+        ),
+      };
+    }
+
     if (allowedRoles && allowedRoles.length > 0) {
       const allowedAsViewer = Boolean(options?.allowViewerDevice && isViewerDevice);
       if (!allowedAsViewer && (!mappedRole || !allowedRoles.includes(mappedRole))) {
@@ -826,11 +822,26 @@ export async function requireRole(
         username: deviceCheck.device.name,
         role: mappedRole || 'RECEPTION',
         sessionId: `lan_device:${deviceCheck.device.id}`,
-        isAdmin: mappedRole === 'OWNER',
+        isAdmin: isAdminDevice,
         virtual: true,
       },
       authMode,
       via: 'LAN_DEVICE_SINGLE_USER',
+    };
+  }
+
+  if (options?.sensitiveAdmin) {
+    return {
+      ok: false,
+      status: 401,
+      response: NextResponse.json(
+        {
+          success: false,
+          error: 'UNAUTHENTICATED',
+          message: 'يرجى تسجيل الدخول بحساب مدير المختبر أو اقتران الجهاز بالشبكة المحلية أولاً.',
+        },
+        { status: 401 }
+      ),
     };
   }
 

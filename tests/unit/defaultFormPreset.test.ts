@@ -130,6 +130,8 @@ async function run() {
 
   assert.equal(DEFAULT_LAB_PROFILE.lockReportsAfterPrint, false, 'DEFAULT_LAB_PROFILE: lockReportsAfterPrint must default to false');
   assert.equal(serverDefaults.lockReportsAfterPrint, false, 'getSettingsSql(): lockReportsAfterPrint must default to false');
+  assert.equal(DEFAULT_LAB_PROFILE.defaultLanDeviceRole, 'ADMIN', 'DEFAULT_LAB_PROFILE: defaultLanDeviceRole must default to ADMIN (full permissions)');
+  assert.equal(serverDefaults.defaultLanDeviceRole, 'ADMIN', 'getSettingsSql(): defaultLanDeviceRole must default to ADMIN (full permissions)');
 
   assertExpectedDefaults('DEFAULT_LAB_PROFILE', DEFAULT_LAB_PROFILE as any);
   assertExpectedDefaults('getSettingsSql()', serverDefaults as any);

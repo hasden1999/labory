@@ -374,6 +374,77 @@ async function testMainJsBehavioralAndSecurity() {
       `Expected ~189x95 px viewport for 50x25mm label, got ${JSON.stringify(barcodePrintBuilt.viewportSize)}`
     );
 
+    // 1e-2b. Thermal barcode driver compatibility modes (FORCE_LANDSCAPE, USE_DRIVER_DEFAULTS) & 90° rotation
+    const barcodeForceLandscape = mainExports.buildElectronPrintOptions(
+      'http://127.0.0.1:8080/api/barcode/test-label?widthMm=50&heightMm=25&driverMode=FORCE_LANDSCAPE',
+      {
+        silent: true,
+        deviceName: 'Xprinter XP-365B',
+        pageSizeMm: { width: 50, height: 25 },
+        barcodeDriverMode: 'FORCE_LANDSCAPE',
+      }
+    );
+    assert.strictEqual(barcodeForceLandscape.isBarcodePrint, true);
+    assert.strictEqual(barcodeForceLandscape.electronPrintOpts.landscape, true);
+    assert.deepStrictEqual(
+      barcodeForceLandscape.electronPrintOpts.pageSize,
+      { width: 25000, height: 50000 },
+      'FORCE_LANDSCAPE must pass short-edge width x long-edge height to avoid Windows GDI double rotation'
+    );
+    assert.ok(
+      barcodeForceLandscape.viewportSize && barcodeForceLandscape.viewportSize.width > barcodeForceLandscape.viewportSize.height,
+      'FORCE_LANDSCAPE must keep horizontal viewport for HTML rendering'
+    );
+
+    const barcodeDriverDefaults = mainExports.buildElectronPrintOptions(
+      'http://127.0.0.1:8080/api/barcode/test-label?widthMm=50&heightMm=25&driverMode=USE_DRIVER_DEFAULTS',
+      {
+        silent: true,
+        deviceName: 'LABEL 8',
+        pageSizeMm: { width: 50, height: 25 },
+        barcodeDriverMode: 'USE_DRIVER_DEFAULTS',
+      }
+    );
+    assert.strictEqual(barcodeDriverDefaults.isBarcodePrint, true);
+    assert.strictEqual(barcodeDriverDefaults.electronPrintOpts.pageSize, undefined);
+    assert.strictEqual(barcodeDriverDefaults.electronPrintOpts.landscape, undefined);
+    assert.strictEqual(barcodeDriverDefaults.electronPrintOpts.scaleFactor, 100);
+    assert.ok(barcodeDriverDefaults.viewportSize && barcodeDriverDefaults.viewportSize.width >= 180);
+
+    const barcodeRotated90 = mainExports.buildElectronPrintOptions(
+      'http://127.0.0.1:8080/api/samples/s1/barcode?widthMm=50&heightMm=25&rotation=90',
+      {
+        silent: true,
+        deviceName: 'LABEL 8',
+        pageSizeMm: { width: 50, height: 25 },
+        barcodeRotationDeg: 90,
+      }
+    );
+    assert.deepStrictEqual(
+      barcodeRotated90.electronPrintOpts.pageSize,
+      { width: 25000, height: 50000 },
+      '90° rotation on 50x25 must swap physical pageSize to 25x50mm'
+    );
+    assert.strictEqual(barcodeRotated90.electronPrintOpts.landscape, false);
+    assert.ok(
+      barcodeRotated90.viewportSize && barcodeRotated90.viewportSize.height > barcodeRotated90.viewportSize.width,
+      '90° rotation must produce tall viewport matching rotated CSS page'
+    );
+
+    const verticalRollRotated90 = mainExports.buildElectronPrintOptions(
+      'http://127.0.0.1:8080/api/samples/s1/barcode?widthMm=25&heightMm=50&rotation=90',
+      {
+        silent: true,
+        pageSizeMm: { width: 25, height: 50 },
+        barcodeRotationDeg: 90,
+      }
+    );
+    assert.deepStrictEqual(
+      verticalRollRotated90.electronPrintOpts.pageSize,
+      { width: 25000, height: 50000 },
+      'Vertical 25x50 roll with 90° rotation must NOT double-swap pageSize'
+    );
+
     const reportPrintBuilt = mainExports.buildElectronPrintOptions(
       'http://127.0.0.1:8080/api/samples/s1/print?paperSize=A4',
       { silent: true, paperSize: 'A4', deviceName: 'Canon LBP6030' }

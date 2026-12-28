@@ -198,13 +198,15 @@ class DeviceBridgeService {
   }
 
   /**
-   * Builds a Mindray & HL7 v2.3.1 compliant MLLP ACK^R01 / AE NACK frame.
+   * Builds an HL7 v2.3.1 / v2.5 compliant MLLP ACK^R01 / ACK^R22 / AE NACK frame.
    */
   buildHl7Ack(hl7Message, ackCode = 'AA') {
     const firstSegment = (hl7Message || '').split(/\r\n|\r|\n/)[0] || '';
     const fields = firstSegment.split('|');
     const sendingApp = fields[2] || 'BC-30s';
     const sendingFac = fields[3] || 'Mindray';
+    const msgTypeField = String(fields[8] || '').trim().toUpperCase();
+    const ackMsgType = msgTypeField.startsWith('OUL^R22') ? 'ACK^R22' : 'ACK^R01';
     const msgControlId = fields[9] || '1';
     const procId = fields[10] || 'P';
     const versionId = fields[11] || '2.3.1';
@@ -213,7 +215,7 @@ class DeviceBridgeService {
     const errCode = ackCode === 'AA' ? '0' : '207';
 
     return (
-      `\x0bMSH|^~\\&|LIS|LAB|${sendingApp}|${sendingFac}|${ts}||ACK^R01|${msgControlId}|${procId}|${versionId}||||||${charSet}\r` +
+      `\x0bMSH|^~\\&|LIS|LAB|${sendingApp}|${sendingFac}|${ts}||${ackMsgType}|${msgControlId}|${procId}|${versionId}||||||${charSet}\r` +
       `MSA|${ackCode}|${msgControlId}||||${errCode}\r\x1c\r`
     );
   }
@@ -803,9 +805,10 @@ class DeviceBridgeService {
         { test: /DYMIND|DH33|DH36|DH56|DH76|DF50/, devMatch: /DYMIND|DH33|DH36|DH56|DH76|DF50/i },
         { test: /BC-?5000|BC-?5150|BC-?5180/, devMatch: /BC-?5000|BC-?5150|BC-?5180/i },
         { test: /BC-?30|BC-?20/, devMatch: /BC-?30|BC-?20/i },
-        { test: /SWELAB|BOULE|LUMI/, devMatch: /SWELAB|BOULE|LUMI/i },
+        { test: /SWELAB|BOULE|\bLUMI\b/, devMatch: /SWELAB|BOULE|\bLUMI\b/i },
         { test: /SYSMEX/, devMatch: /SYSMEX/i },
         { test: /COBAS|ROCHE/, devMatch: /COBAS|ROCHE/i },
+        { test: /MAGLUMI\s*X3|SNIBE\s*X3/, devMatch: /MAGLUMI\s*X3|SNIBE\s*X3|\bX3\b/i },
         { test: /MAGLUMI|SNIBE/, devMatch: /MAGLUMI|SNIBE/i },
       ];
       for (const sig of signatureGroups) {

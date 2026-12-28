@@ -5,6 +5,13 @@ import crypto from 'crypto';
 import { execFileSync } from 'child_process';
 import { getSafeHostname } from './safeHostname';
 import { writeFileAtomicDurable } from './atomicFile';
+import {
+  DEFAULT_PAIRED_DEVICE_ROLE,
+  normalizePairedDeviceRole,
+  type PairedDeviceRole,
+} from './lanDeviceRoles';
+
+export { DEFAULT_PAIRED_DEVICE_ROLE, type PairedDeviceRole };
 
 export interface PairedDevice {
   id: string;
@@ -12,7 +19,7 @@ export interface PairedDevice {
   platform: 'windows' | 'android' | 'ios' | 'mac' | 'linux' | 'other';
   ip: string;
   token: string;
-  role: 'ADMIN' | 'OPERATOR' | 'RECEPTION' | 'TECHNICIAN' | 'VIEWER';
+  role: PairedDeviceRole;
   createdAt: number;
   lastSeenAt: number;
   latencyMs?: number;
@@ -706,11 +713,15 @@ export function createSignedDeviceToken(): string {
   return `lab_${nonce}${sig}`; // exactly 'lab_' + 48 hex chars = 52 chars
 }
 
-export function approvePairingRequest(requestId: string, role: PairedDevice['role'] = 'OPERATOR'): PairedDevice | null {
+export function approvePairingRequest(
+  requestId: string,
+  role: PairedDevice['role'] = DEFAULT_PAIRED_DEVICE_ROLE
+): PairedDevice | null {
   loadPersistedDevices();
   const req = state.pendingRequests.get(requestId);
   if (!req) return null;
 
+  const safeRole = normalizePairedDeviceRole(role, DEFAULT_PAIRED_DEVICE_ROLE);
   const token = createSignedDeviceToken();
   const paired: PairedDevice = {
     id: req.deviceId,
@@ -718,7 +729,7 @@ export function approvePairingRequest(requestId: string, role: PairedDevice['rol
     platform: req.platform,
     ip: req.ip,
     token,
-    role,
+    role: safeRole,
     createdAt: Date.now(),
     lastSeenAt: Date.now(),
     latencyMs: 1,
@@ -730,12 +741,16 @@ export function approvePairingRequest(requestId: string, role: PairedDevice['rol
   state.approvedRequests.set(requestId, { device: paired, approvedAt: Date.now() });
   savePersistedDevices();
 
-  logNetworkEvent('INFO', 'PAIRING', `تم اعتماد اقتران الجهاز "${paired.name}" بنجاح`, { id: paired.id, ip: paired.ip });
+  logNetworkEvent('INFO', 'PAIRING', `تم اعتماد اقتران الجهاز "${paired.name}" بصلاحية (${paired.role}) بنجاح`, {
+    id: paired.id,
+    ip: paired.ip,
+    role: paired.role,
+  });
   
   // Broadcast system device update
   broadcastEvent('SYSTEM', 'DEVICE_UPDATE', paired.id, {
     actionType: 'PAIRED',
-    device: { id: paired.id, name: paired.name },
+    device: { id: paired.id, name: paired.name, role: paired.role },
   });
 
   return paired;
@@ -745,10 +760,11 @@ export function autoPairLanDevice(
   name: string,
   platform: PairedDevice['platform'],
   clientIp: string,
-  role: PairedDevice['role'] = 'OPERATOR'
+  role: PairedDevice['role'] = DEFAULT_PAIRED_DEVICE_ROLE
 ): { device: PairedDevice | null; blocked?: boolean } {
   loadPersistedDevices();
   const cleanIp = (clientIp || '127.0.0.1').replace(/^::ffff:/i, '');
+  const safeRole = normalizePairedDeviceRole(role, DEFAULT_PAIRED_DEVICE_ROLE);
 
   // Check if a device with the same IP and platform is already paired
   for (const existing of Array.from(state.pairedDevices.values())) {
@@ -774,7 +790,7 @@ export function autoPairLanDevice(
     platform: platform || 'other',
     ip: cleanIp,
     token,
-    role,
+    role: safeRole,
     createdAt: Date.now(),
     lastSeenAt: Date.now(),
     latencyMs: 1,
@@ -784,15 +800,16 @@ export function autoPairLanDevice(
   state.pairedDevices.set(paired.id, paired);
   savePersistedDevices();
 
-  logNetworkEvent('INFO', 'PAIRING', `تم ربط واقتران جهاز الشبكة المحلية تلقائياً: "${paired.name}"`, {
+  logNetworkEvent('INFO', 'PAIRING', `تم ربط واقتران جهاز الشبكة المحلية تلقائياً: "${paired.name}" بصلاحية (${paired.role})`, {
     id: paired.id,
     ip: paired.ip,
     platform: paired.platform,
+    role: paired.role,
   });
 
   broadcastEvent('SYSTEM', 'DEVICE_UPDATE', paired.id, {
     actionType: 'PAIRED',
-    device: { id: paired.id, name: paired.name },
+    device: { id: paired.id, name: paired.name, role: paired.role },
   });
 
   return { device: paired };
@@ -931,6 +948,32 @@ export function setDeviceBlocked(deviceId: string, isBlocked: boolean): boolean 
   logNetworkEvent('WARN', 'SECURITY', `${isBlocked ? 'تم حظر' : 'تم فك حظر'} الجهاز "${dev.name}"`, { id: deviceId });
   broadcastEvent('SYSTEM', 'DEVICE_UPDATE', deviceId, { actionType: isBlocked ? 'BLOCKED' : 'UNBLOCKED' });
   return true;
+}
+
+export function setDeviceRole(
+  deviceId: string,
+  role: PairedDevice['role']
+): { updated: PairedDevice; previousRole: PairedDevice['role'] } | null {
+  loadPersistedDevices();
+  const dev = state.pairedDevices.get(deviceId);
+  if (!dev) return null;
+  const previousRole = dev.role;
+  const safeRole = normalizePairedDeviceRole(role, DEFAULT_PAIRED_DEVICE_ROLE);
+  dev.role = safeRole;
+  savePersistedDevices();
+  logNetworkEvent(
+    'INFO',
+    'SECURITY',
+    `تم تعديل صلاحية الجهاز "${dev.name}" من (${previousRole}) إلى (${safeRole})`,
+    { id: deviceId, previousRole, role: safeRole }
+  );
+  broadcastEvent('SYSTEM', 'DEVICE_UPDATE', deviceId, {
+    actionType: 'ROLE_UPDATED',
+    deviceId,
+    role: safeRole,
+    previousRole,
+  });
+  return { updated: dev, previousRole };
 }
 
 export function verifyDeviceToken(token: string | null | undefined, clientIp: string): { valid: boolean; device?: PairedDevice; isLoopback?: boolean } {

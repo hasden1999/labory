@@ -104,10 +104,17 @@ function extractSampleNumberHint(rawPayload: string, logMessage?: string | null)
     if (msgMatch) return Number(msgMatch[1]);
   }
   const normalized = normalizePayloadForDedup(rawPayload);
+  let pidFallback: number | null = null;
   for (const line of normalized.split('\n')) {
     if (line.startsWith('O|')) {
       const parts = line.split('|');
       const m = (parts[2] || parts[3] || '').match(/\d+/);
+      if (m) return Number(m[0]);
+    }
+    if (line.startsWith('SPM|')) {
+      const parts = line.split('|');
+      const spmToken = (parts[2] || parts[3] || '').split('^')[0] || '';
+      const m = spmToken.match(/\d+/);
       if (m) return Number(m[0]);
     }
     if (line.startsWith('OBR|')) {
@@ -115,13 +122,13 @@ function extractSampleNumberHint(rawPayload: string, logMessage?: string | null)
       const m = (parts[2] || parts[3] || '').match(/\d+/);
       if (m) return Number(m[0]);
     }
-    if (line.startsWith('PID|')) {
+    if (line.startsWith('PID|') && pidFallback === null) {
       const parts = line.split('|');
       const m = (parts[3] || '').match(/\d+/);
-      if (m) return Number(m[0]);
+      if (m) pidFallback = Number(m[0]);
     }
   }
-  return null;
+  return pidFallback;
 }
 
 async function isDuplicateTransmission(

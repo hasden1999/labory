@@ -1,10 +1,26 @@
 import { normalizeArabic } from './dbMigration';
 import type { LabSupervisor } from './supervisors';
 import type {
+  PosReceiptAlignment,
+  PosReceiptBarcodeSize,
   PosReceiptCashDrawerPin,
+  PosReceiptDensity,
   PosReceiptPaperWidth,
   PosReceiptPriceMode,
+  PosReceiptQrSize,
 } from './posReceiptConfig';
+import type { PairedDeviceRole } from './lanDeviceRoles';
+import type { BarcodeLabelSizePreset } from '@lab-manager/domain';
+import type {
+  BarcodeBarHeightMode,
+  BarcodeDriverMode,
+  BarcodeLayoutStyle,
+  BarcodePrintMode,
+  BarcodeQuietZoneMode,
+  BarcodeRotationDeg,
+  BarcodeTimeFormat,
+  BarcodeTubeTagLang,
+} from './barcodeConfig';
 export { getLocalIpAddress } from './networkDeviceManager';
 
 export type AntibioticCategory = 'gram_negative' | 'gram_positive' | 'broad_spectrum' | 'antifungal';
@@ -53,6 +69,7 @@ export interface LabSettings {
   isConfigured?: boolean;
   serverBaseUrl?: string;
   authMode?: 'SINGLE_USER' | 'MULTI_USER';
+  defaultLanDeviceRole?: PairedDeviceRole;
   lockReportsAfterPrint?: boolean;
   cbcLayoutTemplate?: string;
   cbcRangeMode?: 'DEMOGRAPHIC' | 'GENERAL';
@@ -173,7 +190,7 @@ export interface LabSettings {
   printerPrefs?: Record<string, any>;
   // Tube Barcode & Thermal Label Settings
   barcodePrinterName?: string;
-  barcodeLabelSize?: '50x25' | '50x30' | '40x25' | '40x20' | '38x25' | '60x40' | 'custom';
+  barcodeLabelSize?: BarcodeLabelSizePreset;
   barcodeLabelWidthMm?: number;
   barcodeLabelHeightMm?: number;
   barcodeFormat?: 'SHORT_DASH' | 'NUMERIC_COMPACT' | 'PREFIXED' | 'SAMPLE_ONLY';
@@ -190,6 +207,17 @@ export interface LabSettings {
   barcodeOffsetXMm?: number;
   barcodeOffsetYMm?: number;
   barcodePrintScale?: number;
+  barcodeRotationDeg?: BarcodeRotationDeg;
+  barcodeDriverMode?: BarcodeDriverMode;
+  barcodePrintMode?: BarcodePrintMode;
+  barcodeLayoutStyle?: BarcodeLayoutStyle;
+  barcodeBarHeightMode?: BarcodeBarHeightMode;
+  barcodeQuietZoneMode?: BarcodeQuietZoneMode;
+  barcodeHighContrast?: boolean;
+  barcodeFontScale?: number;
+  barcodeShowHumanText?: boolean;
+  barcodeTubeTagLang?: BarcodeTubeTagLang;
+  barcodeTimeFormat?: BarcodeTimeFormat;
   barcodeShowLabName?: boolean;
   barcodeShowAgeSex?: boolean;
   barcodeShowTime?: boolean;
@@ -213,11 +241,25 @@ export interface LabSettings {
   posReceiptPrinterName?: string;
   posReceiptPaperWidth?: PosReceiptPaperWidth;
   posReceiptPrintableWidthMm?: number;
+  posReceiptOffsetXMm?: number;
+  posReceiptTopMarginMm?: number;
+  posReceiptSidePaddingMm?: number;
+  posReceiptAlignment?: PosReceiptAlignment;
   posReceiptFontScale?: number;
+  posReceiptDensity?: PosReceiptDensity;
+  posReceiptBoldMode?: boolean;
+  posReceiptBarcodeSize?: PosReceiptBarcodeSize;
+  posReceiptQrSize?: PosReceiptQrSize;
   posReceiptCopies?: number;
   posReceiptFeedExtraMm?: number;
+  posReceiptSilentPrint?: boolean;
   posReceiptPriceMode?: PosReceiptPriceMode;
   posReceiptAutoPrintOnSave?: boolean;
+  posReceiptTitle?: string;
+  posReceiptShowLabContact?: boolean;
+  posReceiptShowPatientPhone?: boolean;
+  posReceiptShowTestIndex?: boolean;
+  posReceiptShowSignatureLine?: boolean;
   posReceiptShowBarcode?: boolean;
   posReceiptShowQr?: boolean;
   posReceiptShowDoctor?: boolean;

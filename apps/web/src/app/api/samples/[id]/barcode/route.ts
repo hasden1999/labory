@@ -11,6 +11,14 @@ import {
   type SampleTubeDto,
 } from '../../../../../lib/repos';
 import { generateRealCode128Svg, generateRealQrSvg } from '../../../../../lib/barcodeQr';
+import {
+  applyBarcodeQueryOverrides,
+  formatBarcodeTimestamp,
+  formatBarcodeTubeTag,
+  formatScaledBarcodePt,
+  readBarcodeAdvancedConfig,
+  resolveBarcodePhysicalGeometry,
+} from '../../../../../lib/barcodeConfig';
 import { enforceApiRbac } from '../../../../../lib/rbacPolicy';
 
 export const dynamic = 'force-dynamic';
@@ -116,13 +124,15 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     }
   }
 
-  // Label dimensions & calibration
+  // Label dimensions, calibration & advanced printer options
   const dims = resolveBarcodeLabelDimensions(settings);
+  const adv = applyBarcodeQueryOverrides(readBarcodeAdvancedConfig(settings), url.searchParams);
+
   const widthMm = url.searchParams.has('widthMm')
-    ? clampNumber(url.searchParams.get('widthMm'), 25, 110, dims.widthMm)
+    ? clampNumber(url.searchParams.get('widthMm'), 20, 110, dims.widthMm)
     : dims.widthMm;
   const heightMm = url.searchParams.has('heightMm')
-    ? clampNumber(url.searchParams.get('heightMm'), 15, 80, dims.heightMm)
+    ? clampNumber(url.searchParams.get('heightMm'), 15, 110, dims.heightMm)
     : dims.heightMm;
   const offsetXMm = url.searchParams.has('offsetXMm')
     ? clampNumber(url.searchParams.get('offsetXMm'), -10, 10, Number(settings.barcodeOffsetXMm || 0))
@@ -145,13 +155,26 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     )
   );
 
+  const geom = resolveBarcodePhysicalGeometry(widthMm, heightMm, adv.barcodeRotationDeg);
+  const pageW = geom.pageWidthMm;
+  const pageH = geom.pageHeightMm;
+  const contentW = geom.contentWidthMm;
+  const contentH = geom.contentHeightMm;
+
   const showLabName = settings.barcodeShowLabName !== false;
   const showAgeSex = settings.barcodeShowAgeSex !== false;
-  const showTime = settings.barcodeShowTime !== false;
+  const showTime = adv.barcodeTimeFormat !== 'NONE';
   const showTestCodes = settings.barcodeShowTestCodes !== false;
   const showTubeColor = settings.barcodeShowTubeColor !== false;
   const showQrAlongside = settings.barcodeSymbology === 'CODE128_WITH_QR';
   const barcodeFormat = (settings.barcodeFormat || 'SHORT_DASH') as BarcodeFormatMode;
+
+  const isAnalyzerFirst = adv.barcodeLayoutStyle === 'ANALYZER_FIRST';
+  const isLargePatient = adv.barcodeLayoutStyle === 'LARGE_PATIENT';
+  const highContrast = adv.barcodeHighContrast;
+  const fontScale = adv.barcodeFontScale;
+  const showHumanText = adv.barcodeShowHumanText;
+  const quietZoneModules = adv.barcodeQuietZoneMode === 'WIDE' ? 16 : 10;
 
   // Extra Custom Patient / Master Info Label configuration
   const isSingleTubeFilter = filterIdSet.size > 0;
@@ -182,10 +205,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const extraShowBarcode = settings.barcodeExtraLabelShowBarcode !== false;
   const extraShowTime = settings.barcodeExtraLabelShowTime !== false;
 
-  const isTinyHeight = heightMm <= 21;
-  const isCompactLabel = isTinyHeight || widthMm <= 40;
-  const isLargeLabel = heightMm >= 34 && widthMm >= 55;
-  const isMediumLabel = !isLargeLabel && heightMm >= 28;
+  const isTinyHeight = contentH <= 21;
+  const isCompactLabel = isTinyHeight || contentW <= 40;
+  const isLargeLabel = contentH >= 34 && contentW >= 55;
+  const isMediumLabel = !isLargeLabel && contentH >= 28;
 
   const safeLabName = escapeHtml(settings.labName || 'Labryo LIMS');
   const safeSampleNumber = escapeHtml(sample.sampleNumber);
@@ -203,14 +226,29 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const timeStr = escapeHtml(
     `${String(createdDate.getHours()).padStart(2, '0')}:${String(createdDate.getMinutes()).padStart(2, '0')}`
   );
+  const formattedTubeTimestamp = formatBarcodeTimestamp(dateStr, timeStr, adv.barcodeTimeFormat);
+  const formattedExtraTimestamp =
+    adv.barcodeTimeFormat === 'NONE'
+      ? `${dateStr} ${timeStr}`
+      : formatBarcodeTimestamp(dateStr, timeStr, adv.barcodeTimeFormat);
 
-  const barcodeHeightPx = isLargeLabel ? 36 : isTinyHeight ? 18 : isMediumLabel ? 28 : 22;
-  const barcodeHeightMm = isLargeLabel ? 10.5 : isTinyHeight ? 4.5 : isMediumLabel ? 7.2 : isCompactLabel ? 5.5 : 5.8;
+  const baseBarcodeHeightPx = isLargeLabel ? 36 : isTinyHeight ? 18 : isMediumLabel ? 28 : 22;
+  const baseBarcodeHeightMm = isLargeLabel ? 10.5 : isTinyHeight ? 4.5 : isMediumLabel ? 7.2 : isCompactLabel ? 5.5 : 5.8;
+  const barHeightMult =
+    (adv.barcodeBarHeightMode === 'TALL' ? 1.25 : adv.barcodeBarHeightMode === 'COMPACT' ? 0.8 : 1) *
+    (isAnalyzerFirst ? 1.12 : 1);
+  const maxSafeBarMm = Math.max(4.2, Math.round(contentH * 0.44 * 10) / 10);
+  const barcodeHeightPx = Math.round(baseBarcodeHeightPx * barHeightMult);
+  const barcodeHeightMm = Math.min(
+    maxSafeBarMm,
+    Math.round(baseBarcodeHeightMm * barHeightMult * 10) / 10
+  );
+
   const basePadTop = isTinyHeight ? 0.6 : isLargeLabel ? 1.3 : isMediumLabel ? 1.0 : 0.85;
   const basePadBottom = isTinyHeight ? 1.8 : isLargeLabel ? 2.8 : isMediumLabel ? 2.4 : 2.3;
   const basePadSide = isTinyHeight ? 1.2 : isLargeLabel ? 1.9 : isMediumLabel ? 1.5 : 1.4;
 
-  const maxVerticalCushion = Math.max(1.5, Math.round(heightMm * 0.14 * 100) / 100);
+  const maxVerticalCushion = Math.max(1.5, Math.round(contentH * 0.14 * 100) / 100);
   const maxHorizontalCushion = Math.round((basePadSide + 2.5) * 100) / 100;
 
   const clampedPadY = Math.max(-maxVerticalCushion, Math.min(maxVerticalCushion, offsetYMm));
@@ -224,6 +262,11 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const effPadRight = Math.max(0.3, Math.round((basePadSide - clampedPadX) * 100) / 100);
 
   const innerPadding = `${effPadTop}mm ${effPadRight}mm ${effPadBottom}mm ${effPadLeft}mm`;
+
+  const wrapLabelContentForRotation = (innerHtml: string): string => {
+    if (adv.barcodeRotationDeg === 0) return innerHtml;
+    return `<div class="label-rotator">${innerHtml}</div>`;
+  };
 
   // Build expanded list (respecting copies per tube)
   const renderItems: Array<{ tube: SampleTubeDto; copyIndex: number; renderIdx: number }> = [];
@@ -273,8 +316,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const extraBarcodeSvg = extraShowBarcode
     ? generateRealCode128Svg(extraMasterCode, extraBarcodeHeightPx, {
         moduleWidth: isCompactLabel ? 1.05 : 1.25,
-        quietZoneModules: 8,
-        maxWidth: showQrAlongside ? `${Math.max(20, widthMm - 16)}mm` : '100%',
+        quietZoneModules: adv.barcodeQuietZoneMode === 'WIDE' ? 14 : 8,
+        maxWidth: showQrAlongside ? `${Math.max(20, contentW - 16)}mm` : '100%',
       })
     : '';
   const extraQrSvg =
@@ -296,19 +339,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       if (extraDoctorText) infoChips.push(`<span class="extra-chip">د. ${extraDoctorText}</span>`);
       if (extraPaymentText) infoChips.push(`<span class="extra-chip extra-chip-bold">${escapeHtml(extraPaymentText)}</span>`);
 
-      extraLabelPages.push(`
-    <div class="label-wrapper" id="tube-wrapper-${thisIdx}" data-tube-index="${thisIdx}" data-tube-id="__EXTRA_PATIENT_LABEL__">
-      <div class="screen-tube-header no-print">
-        <div class="tube-title-badge" style="background: #0f766e;">
-          <span>ملصق تعريفي إضافي: ${escapeHtml(extraTitle)}</span>
-          <small>(#${safeSampleNumber}${escapeHtml(copyTag)})</small>
-        </div>
-        <button type="button" class="btn-single-print" data-action="print-single" data-tube-index="${thisIdx}">
-          طباعة هذا الملصق فقط
-        </button>
-      </div>
-
-      <div class="label-page extra-label-page" id="label-page-${thisIdx}" dir="rtl">
+      const extraInner = `
         <div class="label-inner" dir="rtl">
           <div class="header-row">
             <div class="lab-title">${escapeHtml(extraTitle)}</div>
@@ -341,7 +372,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
               ? `<div class="barcode-row extra-barcode-row">
             <div class="barcode-main">
               <div class="barcode-svg-wrap extra-barcode-svg">${extraBarcodeSvg}</div>
-              <div class="barcode-text">${escapeHtml(extraMasterCode)}</div>
+              ${showHumanText ? `<div class="barcode-text">${escapeHtml(extraMasterCode)}</div>` : ''}
             </div>
             ${showQrAlongside ? `<div class="qr-side">${extraQrSvg}</div>` : ''}
           </div>`
@@ -350,9 +381,24 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 
           <div class="footer-row">
             ${extraAllTestsText ? `<div class="tests-summary" title="${extraAllTestsText}">${extraAllTestsText}</div>` : '<div class="tests-summary"></div>'}
-            ${extraShowTime ? `<div class="timestamp">${dateStr} ${timeStr}</div>` : ''}
+            ${extraShowTime && formattedExtraTimestamp ? `<div class="timestamp">${formattedExtraTimestamp}</div>` : ''}
           </div>
+        </div>`;
+
+      extraLabelPages.push(`
+    <div class="label-wrapper" id="tube-wrapper-${thisIdx}" data-tube-index="${thisIdx}" data-tube-id="__EXTRA_PATIENT_LABEL__">
+      <div class="screen-tube-header no-print">
+        <div class="tube-title-badge" style="background: #0f766e;">
+          <span>ملصق تعريفي إضافي: ${escapeHtml(extraTitle)}</span>
+          <small>(#${safeSampleNumber}${escapeHtml(copyTag)})</small>
         </div>
+        <button type="button" class="btn-single-print" data-action="print-single" data-tube-index="${thisIdx}">
+          طباعة هذا الملصق فقط
+        </button>
+      </div>
+
+      <div class="label-page extra-label-page" id="label-page-${thisIdx}" dir="rtl">
+        ${wrapLabelContentForRotation(extraInner)}
       </div>
     </div>`);
     }
@@ -364,8 +410,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       const codeValue = tube.printBarcode || tube.barcode;
       const barcodeSvg = generateRealCode128Svg(codeValue, barcodeHeightPx, {
         moduleWidth: isCompactLabel ? 1.15 : 1.35,
-        quietZoneModules: 10,
-        maxWidth: showQrAlongside ? `${Math.max(22, widthMm - 16)}mm` : '100%',
+        quietZoneModules,
+        maxWidth: showQrAlongside ? `${Math.max(22, contentW - 16)}mm` : '100%',
       });
       const qrSvg = showQrAlongside
         ? generateRealQrSvg(
@@ -384,26 +430,40 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
           : testCodesFullText;
       const safeTestCodesTitle = escapeHtml(testCodesFullText);
       const safeTestCodesDisplay = escapeHtml(testCodesDisplayText);
-      const safeTubeTag = escapeHtml(tube.shortTagAr || tube.tubeLabel);
+      const safeTubeTag = escapeHtml(
+        formatBarcodeTubeTag(tube.shortTagAr, tube.shortTagEn, tube.tubeLabel, adv.barcodeTubeTagLang)
+      );
+      const safeScreenTubeTag = escapeHtml(tube.shortTagAr || tube.tubeLabel);
       const safeDeptName = escapeHtml(tube.departmentName);
       const safeCodeValue = escapeHtml(codeValue);
       const displayIndex = activeIndexById.get(tube.id) || tube.tubeSequence;
       const tubeOrderBadge = `[${displayIndex}/${totalActiveTubes}]`;
       const copyBadge = copies > 1 ? ` (C${copyIndex})` : '';
 
-      return `
-    <div class="label-wrapper" id="tube-wrapper-${renderIdx}" data-tube-index="${renderIdx}" data-tube-id="${escapeHtml(tube.id)}">
-      <div class="screen-tube-header no-print">
-        <div class="tube-title-badge" style="background: ${escapeHtml(tube.colorHex)};">
-          <span>#${tube.tubeSequence}: ${safeDeptName}</span>
-          <small>(${safeTubeTag} · ${safeCodeValue})${escapeHtml(copyBadge)}</small>
-        </div>
-        <button type="button" class="btn-single-print" data-action="print-single" data-tube-index="${renderIdx}">
-          طباعة هذا الملصق فقط
-        </button>
-      </div>
+      const patientRowHtml = `
+          <div class="patient-row">
+            <div class="patient-name">${safePatientName}</div>
+            ${safeAgeSex ? `<div class="patient-meta">${safeAgeSex}</div>` : ''}
+          </div>`;
 
-      <div class="label-page" id="label-page-${renderIdx}" dir="rtl">
+      const tubeColorRowHtml = showTubeColor
+        ? `
+          <div class="tube-color-row">
+            <span class="tube-color-tag"${adv.barcodeTubeTagLang === 'EN' ? ' dir="ltr"' : ''}>${safeTubeTag}</span>
+            <span class="dept-badge" dir="ltr">${safeDeptName}</span>
+          </div>`
+        : '';
+
+      const barcodeRowHtml = `
+          <div class="barcode-row">
+            <div class="barcode-main">
+              <div class="barcode-svg-wrap">${barcodeSvg}</div>
+              ${showHumanText ? `<div class="barcode-text">${safeCodeValue}</div>` : ''}
+            </div>
+            ${showQrAlongside ? `<div class="qr-side">${qrSvg}</div>` : ''}
+          </div>`;
+
+      const tubeInner = `
         <div class="label-inner" dir="rtl">
           <div class="header-row">
             ${showLabName ? `<div class="lab-title">${safeLabName}</div>` : '<div class="lab-title"></div>'}
@@ -415,33 +475,28 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
             </div>
           </div>
 
-          <div class="patient-row">
-            <div class="patient-name">${safePatientName}</div>
-            ${safeAgeSex ? `<div class="patient-meta">${safeAgeSex}</div>` : ''}
-          </div>
-
-          ${
-            showTubeColor
-              ? `<div class="tube-color-row">
-            <span class="tube-color-tag">${safeTubeTag}</span>
-            <span class="dept-badge" dir="ltr">${safeDeptName}</span>
-          </div>`
-              : ''
-          }
-
-          <div class="barcode-row">
-            <div class="barcode-main">
-              <div class="barcode-svg-wrap">${barcodeSvg}</div>
-              <div class="barcode-text">${safeCodeValue}</div>
-            </div>
-            ${showQrAlongside ? `<div class="qr-side">${qrSvg}</div>` : ''}
-          </div>
+          ${isAnalyzerFirst ? `${barcodeRowHtml}${patientRowHtml}${tubeColorRowHtml}` : `${patientRowHtml}${tubeColorRowHtml}${barcodeRowHtml}`}
 
           <div class="footer-row">
             ${showTestCodes ? `<div class="tests-summary" title="${safeTestCodesTitle}">${safeTestCodesDisplay}</div>` : '<div class="tests-summary"></div>'}
-            ${showTime ? `<div class="timestamp">${dateStr} ${timeStr}</div>` : ''}
+            ${showTime && formattedTubeTimestamp ? `<div class="timestamp">${formattedTubeTimestamp}</div>` : ''}
           </div>
+        </div>`;
+
+      return `
+    <div class="label-wrapper" id="tube-wrapper-${renderIdx}" data-tube-index="${renderIdx}" data-tube-id="${escapeHtml(tube.id)}">
+      <div class="screen-tube-header no-print">
+        <div class="tube-title-badge" style="background: ${escapeHtml(tube.colorHex)};">
+          <span>#${tube.tubeSequence}: ${safeDeptName}</span>
+          <small>(${safeScreenTubeTag} · ${safeCodeValue})${escapeHtml(copyBadge)}</small>
         </div>
+        <button type="button" class="btn-single-print" data-action="print-single" data-tube-index="${renderIdx}">
+          طباعة هذا الملصق فقط
+        </button>
+      </div>
+
+      <div class="label-page" id="label-page-${renderIdx}" dir="rtl">
+        ${wrapLabelContentForRotation(tubeInner)}
       </div>
     </div>`;
     })
@@ -470,8 +525,60 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       : '');
 
   const cspNonce = crypto.randomBytes(16).toString('base64');
-  const safeHeightInner = Math.max(14, Math.round((heightMm - 0.5) * 10) / 10);
-  const previewScale = widthMm <= 42 ? 1.55 : widthMm >= 58 ? 1.25 : 1.45;
+  const safePageHeightInner = Math.max(14, Math.round((pageH - 0.5) * 10) / 10);
+  const safeRotContentW = geom.isQuarterTurn
+    ? Math.max(14, Math.round((contentW - 0.5) * 10) / 10)
+    : contentW;
+  const safeRotContentH = Math.max(14, Math.round((contentH - 0.5) * 10) / 10);
+  const previewScale = pageW <= 42 ? 1.55 : pageW >= 58 ? 1.25 : 1.45;
+
+  const pageCssRule =
+    adv.barcodeDriverMode === 'USE_DRIVER_DEFAULTS'
+      ? '@page { margin: 0; }'
+      : `@page { size: ${pageW}mm ${pageH}mm; margin: 0; }`;
+
+  const borderStroke = highContrast ? '0.7px' : '0.45px';
+  const contrastCss = highContrast
+    ? '-webkit-font-smoothing: none; text-rendering: geometricPrecision;'
+    : '';
+
+  const rotatorCss =
+    adv.barcodeRotationDeg === 0
+      ? ''
+      : adv.barcodeRotationDeg === 180
+        ? `
+    .label-rotator {
+      width: 100%;
+      height: 100%;
+      transform: rotate(180deg);
+      transform-origin: center center;
+    }`
+        : `
+    .label-rotator {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: ${safeRotContentW}mm;
+      height: ${safeRotContentH}mm;
+      transform: translate(-50%, -50%) rotate(${adv.barcodeRotationDeg}deg);
+      transform-origin: center center;
+    }`;
+
+  // Scaled typography helpers (preserves exact pt when fontScale === 100)
+  const pt = (base: number) => formatScaledBarcodePt(Math.round(base * 10) / 10, fontScale);
+  const patientNameBasePt =
+    (isTinyHeight ? 5 : isCompactLabel ? 5.4 : isLargeLabel ? 8 : isMediumLabel ? 6.6 : 6) *
+    (isLargePatient ? 1.22 : isAnalyzerFirst ? 0.92 : 1);
+  const sampleNumBasePt =
+    (isTinyHeight ? 5.5 : isCompactLabel ? 5.9 : isLargeLabel ? 8.4 : isMediumLabel ? 6.9 : 6.3) *
+    (isLargePatient ? 1.12 : 1);
+
+  const driverModeLabelAr =
+    adv.barcodeDriverMode === 'FORCE_LANDSCAPE'
+      ? 'أفقي Landscape'
+      : adv.barcodeDriverMode === 'USE_DRIVER_DEFAULTS'
+        ? 'افتراضي التعريف'
+        : 'تلقائي';
 
   const html = `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -479,10 +586,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   <meta charset="UTF-8">
   <title>ملصقات باركود الأنابيب #${safeSampleNumber} (${widthMm}×${heightMm}mm) - ${safePatientName}</title>
   <style>
-    @page {
-      size: ${widthMm}mm ${heightMm}mm;
-      margin: 0;
-    }
+    ${pageCssRule}
     * {
       box-sizing: border-box;
       margin: 0;
@@ -631,7 +735,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       justify-content: space-between;
       align-items: center;
       width: 100%;
-      max-width: ${Math.max(360, Math.round(widthMm * 3.78 * previewScale + 40))}px;
+      max-width: ${Math.max(360, Math.round(pageW * 3.78 * previewScale + 40))}px;
       margin-bottom: 10px;
       gap: 8px;
       flex-wrap: wrap;
@@ -674,10 +778,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 
     /* Physical Thermal Label */
     .label-page {
-      width: ${widthMm}mm;
-      height: ${safeHeightInner}mm;
-      max-width: ${widthMm}mm;
-      max-height: ${safeHeightInner}mm;
+      width: ${pageW}mm;
+      height: ${safePageHeightInner}mm;
+      max-width: ${pageW}mm;
+      max-height: ${safePageHeightInner}mm;
       background: #ffffff;
       color: #000000;
       font-family: Tahoma, Arial, "Segoe UI", sans-serif;
@@ -685,11 +789,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       position: relative;
       transform: scale(${previewScale});
       transform-origin: top center;
-      margin-bottom: ${Math.round(heightMm * (previewScale - 1) + 12)}px;
+      margin-bottom: ${Math.round(pageH * (previewScale - 1) + 12)}px;
       border-radius: 2.5px;
       box-shadow: 0 10px 25px -4px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.16);
       page-break-inside: avoid;
+      ${contrastCss}
     }
+    ${rotatorCss}
     .label-inner {
       width: 100%;
       height: 100%;
@@ -706,7 +812,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 0.45px solid #000000;
+      border-bottom: ${borderStroke} solid #000000;
       padding-bottom: 0.15mm;
       line-height: 1;
       gap: 0.8mm;
@@ -714,13 +820,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       overflow: hidden;
     }
     .lab-title {
-      font-size: ${isTinyHeight ? '4.4pt' : isCompactLabel ? '4.7pt' : isLargeLabel ? '6.8pt' : isMediumLabel ? '5.5pt' : '5pt'};
+      font-size: ${pt(isTinyHeight ? 4.4 : isCompactLabel ? 4.7 : isLargeLabel ? 6.8 : isMediumLabel ? 5.5 : 5)};
       font-weight: 900;
       line-height: 1.05;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: ${Math.round(widthMm * 0.5)}mm;
+      max-width: ${Math.round(contentW * 0.5)}mm;
     }
     .sample-meta-group {
       display: flex;
@@ -731,14 +837,14 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       line-height: 1;
     }
     .sample-num {
-      font-size: ${isTinyHeight ? '5.5pt' : isCompactLabel ? '5.9pt' : isLargeLabel ? '8.4pt' : isMediumLabel ? '6.9pt' : '6.3pt'};
+      font-size: ${pt(sampleNumBasePt)};
       font-weight: 900;
       font-family: monospace;
       line-height: 1;
       color: #000000;
     }
     .tube-seq {
-      font-size: ${isTinyHeight ? '4.2pt' : isCompactLabel ? '4.4pt' : isLargeLabel ? '6.2pt' : isMediumLabel ? '5.1pt' : '4.8pt'};
+      font-size: ${pt(isTinyHeight ? 4.2 : isCompactLabel ? 4.4 : isLargeLabel ? 6.2 : isMediumLabel ? 5.1 : 4.8)};
       font-weight: 900;
       line-height: 1;
       background: #000000;
@@ -750,7 +856,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       display: inline-block;
       background: #000000;
       color: #ffffff;
-      font-size: ${isTinyHeight ? '4pt' : isCompactLabel ? '4.2pt' : '4.7pt'};
+      font-size: ${pt(isTinyHeight ? 4 : isCompactLabel ? 4.2 : 4.7)};
       font-weight: 900;
       line-height: 1;
       padding: 0.1mm 0.6mm;
@@ -772,7 +878,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       overflow: hidden;
     }
     .patient-name {
-      font-size: ${isTinyHeight ? '5pt' : isCompactLabel ? '5.4pt' : isLargeLabel ? '8pt' : isMediumLabel ? '6.6pt' : '6pt'};
+      font-size: ${pt(patientNameBasePt)};
       font-weight: 900;
       line-height: 1.05;
       white-space: nowrap;
@@ -782,8 +888,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       min-width: 0;
     }
     .patient-meta {
-      font-size: ${isTinyHeight ? '4.3pt' : isCompactLabel ? '4.5pt' : isLargeLabel ? '6.4pt' : isMediumLabel ? '5.3pt' : '4.9pt'};
-      font-weight: 800;
+      font-size: ${pt(isTinyHeight ? 4.3 : isCompactLabel ? 4.5 : isLargeLabel ? 6.4 : isMediumLabel ? 5.3 : 4.9)};
+      font-weight: ${highContrast ? '900' : '800'};
       line-height: 1;
       direction: ltr;
       font-family: monospace;
@@ -802,7 +908,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       overflow: hidden;
     }
     .tube-color-tag {
-      font-size: ${isTinyHeight ? '4.2pt' : isCompactLabel ? '4.5pt' : isLargeLabel ? '6.3pt' : isMediumLabel ? '5.2pt' : '4.8pt'};
+      font-size: ${pt(isTinyHeight ? 4.2 : isCompactLabel ? 4.5 : isLargeLabel ? 6.3 : isMediumLabel ? 5.2 : 4.8)};
       font-weight: 900;
       line-height: 1;
       background: #000000;
@@ -813,14 +919,14 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       flex-shrink: 0;
     }
     .dept-badge {
-      font-size: ${isTinyHeight ? '4.2pt' : isCompactLabel ? '4.5pt' : isLargeLabel ? '6.2pt' : isMediumLabel ? '5.2pt' : '4.8pt'};
+      font-size: ${pt(isTinyHeight ? 4.2 : isCompactLabel ? 4.5 : isLargeLabel ? 6.2 : isMediumLabel ? 5.2 : 4.8)};
       font-weight: 900;
       line-height: 1;
       color: #000000;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: ${Math.round(widthMm * 0.54)}mm;
+      max-width: ${Math.round(contentW * 0.54)}mm;
     }
 
     .barcode-row {
@@ -831,6 +937,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       width: 100%;
       min-height: 0;
       overflow: hidden;
+      ${isAnalyzerFirst ? 'padding: 0.2mm 0;' : ''}
     }
     .barcode-main {
       flex: 1;
@@ -854,7 +961,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       display: block;
     }
     .barcode-text {
-      font-size: ${isTinyHeight ? '4.1pt' : isCompactLabel ? '4.4pt' : isLargeLabel ? '6.4pt' : isMediumLabel ? '5.2pt' : '4.8pt'};
+      font-size: ${pt(isTinyHeight ? 4.1 : isCompactLabel ? 4.4 : isLargeLabel ? 6.4 : isMediumLabel ? 5.2 : 4.8)};
       font-weight: 900;
       letter-spacing: 0.7px;
       font-family: monospace;
@@ -875,7 +982,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-top: 0.45px solid #000000;
+      border-top: ${borderStroke} solid #000000;
       padding-top: 0.12mm;
       line-height: 1.05;
       gap: 0.8mm;
@@ -889,20 +996,20 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: ${Math.round(widthMm * 0.62)}mm;
-      font-size: ${isTinyHeight ? '4.1pt' : isCompactLabel ? '4.3pt' : isLargeLabel ? '6.2pt' : isMediumLabel ? '4.9pt' : '4.6pt'};
+      max-width: ${Math.round(contentW * 0.62)}mm;
+      font-size: ${pt(isTinyHeight ? 4.1 : isCompactLabel ? 4.3 : isLargeLabel ? 6.2 : isMediumLabel ? 4.9 : 4.6)};
       color: #000000;
     }
     .timestamp {
       direction: ltr;
-      font-size: ${isTinyHeight ? '3.9pt' : isCompactLabel ? '4.1pt' : isLargeLabel ? '5.6pt' : isMediumLabel ? '4.5pt' : '4.2pt'};
+      font-size: ${pt(isTinyHeight ? 3.9 : isCompactLabel ? 4.1 : isLargeLabel ? 5.6 : isMediumLabel ? 4.5 : 4.2)};
       color: #000000;
-      font-weight: 800;
+      font-weight: ${highContrast ? '900' : '800'};
       white-space: nowrap;
       flex-shrink: 0;
     }
     .extra-patient-name-lg {
-      font-size: ${isTinyHeight ? '6pt' : isCompactLabel ? '6.4pt' : isLargeLabel ? '9.5pt' : isMediumLabel ? '7.8pt' : '7.2pt'} !important;
+      font-size: ${pt(isTinyHeight ? 6 : isCompactLabel ? 6.4 : isLargeLabel ? 9.5 : isMediumLabel ? 7.8 : 7.2)} !important;
     }
     .extra-meta-row {
       display: flex;
@@ -911,15 +1018,15 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       gap: 0.7mm;
       overflow: hidden;
       line-height: 1.05;
-      font-size: ${isTinyHeight ? '4pt' : isCompactLabel ? '4.2pt' : isLargeLabel ? '6pt' : isMediumLabel ? '4.9pt' : '4.5pt'};
-      font-weight: 800;
+      font-size: ${pt(isTinyHeight ? 4 : isCompactLabel ? 4.2 : isLargeLabel ? 6 : isMediumLabel ? 4.9 : 4.5)};
+      font-weight: ${highContrast ? '900' : '800'};
       color: #000000;
     }
     .extra-chip {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: ${Math.round(widthMm * 0.45)}mm;
+      max-width: ${Math.round(contentW * 0.45)}mm;
     }
     .extra-chip-bold {
       background: #000000;
@@ -934,8 +1041,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       flex-shrink: 0;
     }
     .extra-custom-note {
-      font-size: ${isTinyHeight ? '3.9pt' : isCompactLabel ? '4.1pt' : isLargeLabel ? '5.8pt' : isMediumLabel ? '4.7pt' : '4.4pt'};
-      font-weight: 800;
+      font-size: ${pt(isTinyHeight ? 3.9 : isCompactLabel ? 4.1 : isLargeLabel ? 5.8 : isMediumLabel ? 4.7 : 4.4)};
+      font-weight: ${highContrast ? '900' : '800'};
       color: #000000;
       white-space: nowrap;
       overflow: hidden;
@@ -953,16 +1060,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     }
 
     @media print {
-      @page {
-        size: ${widthMm}mm ${heightMm}mm;
-        margin: 0;
-      }
+      ${pageCssRule}
       html, body {
         background: #ffffff !important;
         color: #000000 !important;
         margin: 0 !important;
         padding: 0 !important;
-        width: ${widthMm}mm !important;
+        width: ${pageW}mm !important;
         height: auto !important;
         min-height: 0 !important;
         direction: ltr !important;
@@ -976,7 +1080,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       .preview-stage {
         display: block !important;
         direction: ltr !important;
-        max-width: ${widthMm}mm !important;
+        max-width: ${pageW}mm !important;
         margin: 0 !important;
         padding: 0 !important;
       }
@@ -995,10 +1099,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         page-break-after: auto !important;
       }
       .label-page {
-        width: ${widthMm}mm !important;
-        height: ${safeHeightInner}mm !important;
-        max-width: ${widthMm}mm !important;
-        max-height: ${safeHeightInner}mm !important;
+        width: ${pageW}mm !important;
+        height: ${safePageHeightInner}mm !important;
+        max-width: ${pageW}mm !important;
+        max-height: ${safePageHeightInner}mm !important;
         direction: rtl !important;
         transform: none !important;
         margin: 0 !important;
@@ -1024,7 +1128,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     <div class="toolbar-left">
       <div class="sample-title-tag">
         <span>${extraOnly ? `الملصق التعريفي الإضافي #${safeSampleNumber}` : `ملصقات أنابيب العينة #${safeSampleNumber}`}</span>
-        <span class="tubes-count-badge">${totalRenderedLabels} ملصق (${widthMm}×${heightMm}mm)</span>
+        <span class="tubes-count-badge">${totalRenderedLabels} ملصق (${widthMm}×${heightMm}mm${adv.barcodeRotationDeg ? ` · ${adv.barcodeRotationDeg}°` : ''})</span>
       </div>
       <div class="tabs-group">
         ${
@@ -1043,8 +1147,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   </div>
 
   <div class="printer-meta-bar no-print">
-    <span>المقاس النشط: <strong>${widthMm}mm × ${heightMm}mm</strong> | صيغة الباركود: <strong>${escapeHtml(barcodeFormat)}</strong></span>
-    <span>الإزاحة: <strong>X: ${offsetXMm}mm / Y: ${offsetYMm}mm</strong> | الحجم: <strong>${scalePct}%</strong> | النسخ: <strong>${copies}</strong></span>
+    <span>المقاس النشط: <strong>${widthMm}mm × ${heightMm}mm</strong> | التدوير: <strong>${adv.barcodeRotationDeg}°</strong> | التعريف: <strong>${escapeHtml(driverModeLabelAr)}</strong></span>
+    <span>الإزاحة: <strong>X: ${offsetXMm}mm / Y: ${offsetYMm}mm</strong> | الحجم: <strong>${scalePct}%</strong> | الخط: <strong>${fontScale}%</strong> | النسخ: <strong>${copies}</strong></span>
   </div>
 
   <div class="preview-stage" id="preview-stage">

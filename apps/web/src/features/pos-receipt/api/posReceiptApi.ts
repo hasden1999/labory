@@ -1,8 +1,12 @@
 import {
   readPosReceiptConfig,
+  type PosReceiptAlignment,
+  type PosReceiptBarcodeSize,
   type PosReceiptCashDrawerPin,
+  type PosReceiptDensity,
   type PosReceiptPaperWidth,
   type PosReceiptPriceMode,
+  type PosReceiptQrSize,
 } from '../../../lib/posReceiptConfig';
 import {
   openDesktopCashDrawer,
@@ -14,9 +18,22 @@ import {
 export interface PosReceiptQueryOverrides {
   width?: PosReceiptPaperWidth;
   printableWidthMm?: number;
+  offsetXMm?: number;
+  topMarginMm?: number;
+  sidePaddingMm?: number;
+  alignment?: PosReceiptAlignment;
   fontScale?: number;
+  density?: PosReceiptDensity;
+  boldMode?: boolean;
+  barcodeSize?: PosReceiptBarcodeSize;
+  qrSize?: PosReceiptQrSize;
   priceMode?: PosReceiptPriceMode;
   feedExtraMm?: number;
+  receiptTitle?: string;
+  showLabContact?: boolean;
+  showPatientPhone?: boolean;
+  showTestIndex?: boolean;
+  showSignatureLine?: boolean;
   showBarcode?: boolean;
   showQr?: boolean;
   showDoctor?: boolean;
@@ -64,9 +81,21 @@ function buildPosReceiptSearchParams(params: {
 
   const width = ov?.width ?? cfg.posReceiptPaperWidth;
   const printableWidthMm = ov?.printableWidthMm ?? cfg.posReceiptPrintableWidthMm;
+  const offsetXMm = ov?.offsetXMm ?? cfg.posReceiptOffsetXMm;
+  const topMarginMm = ov?.topMarginMm ?? cfg.posReceiptTopMarginMm;
+  const sidePaddingMm = ov?.sidePaddingMm ?? cfg.posReceiptSidePaddingMm;
+  const alignment = ov?.alignment ?? cfg.posReceiptAlignment;
   const fontScale = ov?.fontScale ?? cfg.posReceiptFontScale;
+  const density = ov?.density ?? cfg.posReceiptDensity;
+  const boldMode = ov?.boldMode ?? cfg.posReceiptBoldMode;
+  const barcodeSize = ov?.barcodeSize ?? cfg.posReceiptBarcodeSize;
+  const qrSize = ov?.qrSize ?? cfg.posReceiptQrSize;
   const priceMode = ov?.priceMode ?? cfg.posReceiptPriceMode;
   const feedExtraMm = ov?.feedExtraMm ?? cfg.posReceiptFeedExtraMm;
+  const showLabContact = ov?.showLabContact ?? cfg.posReceiptShowLabContact;
+  const showPatientPhone = ov?.showPatientPhone ?? cfg.posReceiptShowPatientPhone;
+  const showTestIndex = ov?.showTestIndex ?? cfg.posReceiptShowTestIndex;
+  const showSignatureLine = ov?.showSignatureLine ?? cfg.posReceiptShowSignatureLine;
   const showBarcode = ov?.showBarcode ?? cfg.posReceiptShowBarcode;
   const showQr = ov?.showQr ?? cfg.posReceiptShowQr;
   const showDoctor = ov?.showDoctor ?? cfg.posReceiptShowDoctor;
@@ -76,15 +105,33 @@ function buildPosReceiptSearchParams(params: {
 
   qs.set('width', width);
   qs.set('printableWidthMm', String(printableWidthMm));
+  qs.set('offsetXMm', String(offsetXMm));
+  qs.set('topMarginMm', String(topMarginMm));
+  qs.set('sidePaddingMm', String(sidePaddingMm));
+  qs.set('alignment', alignment);
   qs.set('fontScale', String(fontScale));
+  qs.set('density', density);
+  qs.set('boldMode', boldMode ? '1' : '0');
+  qs.set('barcodeSize', barcodeSize);
+  qs.set('qrSize', qrSize);
   qs.set('priceMode', priceMode);
   qs.set('feedExtraMm', String(feedExtraMm));
+  qs.set('showLabContact', showLabContact ? '1' : '0');
+  qs.set('showPatientPhone', showPatientPhone ? '1' : '0');
+  qs.set('showTestIndex', showTestIndex ? '1' : '0');
+  qs.set('showSignatureLine', showSignatureLine ? '1' : '0');
   qs.set('showBarcode', showBarcode ? '1' : '0');
   qs.set('showQr', showQr ? '1' : '0');
   qs.set('showDoctor', showDoctor ? '1' : '0');
   qs.set('showAgeGender', showAgeGender ? '1' : '0');
   qs.set('showCashier', showCashier ? '1' : '0');
   qs.set('showPaymentDetails', showPaymentDetails ? '1' : '0');
+
+  if (ov?.receiptTitle !== undefined) {
+    qs.set('receiptTitle', ov.receiptTitle);
+  } else if (cfg.posReceiptTitle) {
+    qs.set('receiptTitle', cfg.posReceiptTitle);
+  }
 
   if (ov?.headerNote !== undefined) {
     qs.set('headerNote', ov.headerNote);
@@ -206,7 +253,7 @@ export async function printSamplePosReceipt(params: {
     thermalWidthMm,
     copies,
     feedExtraMm,
-    silent: params.silent ?? true,
+    silent: params.silent ?? cfg.posReceiptSilentPrint,
     deviceName: resolvedDeviceName,
   });
 
@@ -283,7 +330,7 @@ export async function printPosReceiptTestPage(params?: {
     thermalWidthMm,
     copies: 1,
     feedExtraMm,
-    silent: params?.silent ?? true,
+    silent: params?.silent ?? cfg.posReceiptSilentPrint,
     deviceName: resolvedDeviceName,
   });
 }

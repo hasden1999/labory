@@ -434,7 +434,7 @@ export const API_RBAC_POLICY_TABLE: ApiRbacPolicyEntry[] = [
   {
     id: '/api/pos-receipt/test-print',
     pattern: /^\/api\/pos-receipt\/test-print$/,
-    methods: { GET: protect(ROLE_GROUPS.BILLING_STAFF) },
+    methods: { GET: protect(ROLE_GROUPS.ALL_STAFF) },
   },
   {
     id: '/api/tubes/lookup',

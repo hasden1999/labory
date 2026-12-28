@@ -233,15 +233,117 @@ function resolveDisplayScaleFactor() {
   return 1;
 }
 
-async function measureThermalReceiptPageSize(win, autoMeasureConfig) {
+function supportsUsePrinterDefaultPageSize() {
+  try {
+    const raw = String(process?.versions?.electron || '').trim();
+    if (!raw) return false;
+    const major = parseInt(raw.split('.')[0], 10);
+    return Number.isFinite(major) && major >= 41;
+  } catch {
+    return false;
+  }
+}
+
+const VALID_DEVICE_TOKEN_RE = /^lab_[0-9a-f]{48}$/;
+
+function sanitizeDeviceToken(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return VALID_DEVICE_TOKEN_RE.test(trimmed) ? trimmed : '';
+}
+
+function buildAuthExtraHeaders(cookieHeader, deviceToken) {
+  const safeToken = sanitizeDeviceToken(deviceToken);
+  let safeCookie =
+    typeof cookieHeader === 'string' ? cookieHeader.replace(/[\r\n]+/g, '').trim() : '';
+
+  if (safeToken && !/(?:^|;\s*)labryo_device_token=/.test(safeCookie)) {
+    safeCookie = safeCookie
+      ? `${safeCookie}; labryo_device_token=${safeToken}`
+      : `labryo_device_token=${safeToken}`;
+  }
+
+  const lines = [];
+  if (safeCookie) lines.push(`Cookie: ${safeCookie}`);
+  if (safeToken) lines.push(`x-device-token: ${safeToken}`);
+  return lines.length > 0 ? `${lines.join('\n')}\n` : '';
+}
+
+async function inspectThermalReceiptDom(win) {
+  const wc = win && win.webContents;
+  if (!wc || typeof wc.executeJavaScript !== 'function') {
+    return { ok: true, heightPx: null };
+  }
+  try {
+    const raw = await wc.executeJavaScript(`
+      (function() {
+        var root = document.getElementById('labryo-thermal-receipt-root');
+        var bodyText = (document.body && document.body.innerText ? document.body.innerText : '').trim();
+        var href = typeof window.location === 'object' && window.location ? String(window.location.href || '') : '';
+        if (!root) {
+          return { ok: false, hasRoot: false, textPreview: bodyText.slice(0, 260), href: href };
+        }
+        var rect = typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+        var rootH = Math.max(rect && Number(rect.height) ? Number(rect.height) : 0, Number(root.scrollHeight) || 0);
+        var rootText = (root.innerText || root.textContent || '').trim();
+        return {
+          ok: rootH > 0 && rootText.length > 0,
+          hasRoot: true,
+          heightPx: rootH,
+          textLen: rootText.length,
+          textPreview: rootText.slice(0, 120),
+          href: href
+        };
+      })()
+    `);
+    // Backward compatibility with minimal unit test mocks that return numeric pixel height directly
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return { ok: true, heightPx: raw };
+    }
+    if (!raw || typeof raw !== 'object') {
+      return { ok: true, heightPx: null };
+    }
+    if (raw.ok === true) {
+      const h = Number(raw.heightPx);
+      return { ok: true, heightPx: Number.isFinite(h) && h > 0 ? h : null };
+    }
+
+    let extractedMsg = '';
+    const preview = typeof raw.textPreview === 'string' ? raw.textPreview.trim() : '';
+    if (preview.startsWith('{') && preview.includes('"')) {
+      try {
+        const parsed = JSON.parse(preview);
+        extractedMsg = String(parsed?.message || parsed?.error || '').trim();
+      } catch {}
+    }
+    const hrefStr = typeof raw.href === 'string' ? raw.href : '';
+    if (!extractedMsg && hrefStr.includes('/connect')) {
+      extractedMsg = 'هذا الجهاز غير مقترن بالسيرفر الرئيسي أو انتهت جلسة الاقتران — أعد فتح صفحة الربط (/connect).';
+    }
+    if (!extractedMsg) {
+      extractedMsg =
+        raw.hasRoot === false
+          ? 'تعذر تحميل محتوى الفاتورة الحرارية من الخادم (تحقق من الاتصال وصلاحية الجهاز).'
+          : 'محتوى الفاتورة الحرارية فارغ ولم يُرسل للطابعة لمنع طباعة ورقة بيضاء.';
+    }
+    return { ok: false, heightPx: null, error: extractedMsg };
+  } catch {
+    return { ok: true, heightPx: null };
+  }
+}
+
+async function measureThermalReceiptPageSize(win, autoMeasureConfig, preMeasuredPx = null) {
   if (!autoMeasureConfig || typeof autoMeasureConfig !== 'object') return null;
   const widthMm = Math.max(48, Math.min(88, Number(autoMeasureConfig.widthMm) || 80));
   const minHeightMm = Math.max(20, Number(autoMeasureConfig.minHeightMm) || 45);
   const maxHeightMm = Math.max(minHeightMm, Number(autoMeasureConfig.maxHeightMm) || 2000);
 
-  let measuredPx = null;
+  let measuredPx =
+    typeof preMeasuredPx === 'number' && Number.isFinite(preMeasuredPx) && preMeasuredPx > 0
+      ? preMeasuredPx
+      : null;
   const wc = win && win.webContents;
-  if (wc && typeof wc.executeJavaScript === 'function') {
+  if (measuredPx === null && wc && typeof wc.executeJavaScript === 'function') {
     try {
       const raw = await wc.executeJavaScript(`
         (function() {
@@ -606,7 +708,7 @@ class ElectronPdfRenderer {
     }
   }
 
-  async _loadTargetIntoWindow(win, { html, url, baseUrl, allowOrigin, cookieHeader }) {
+  async _loadTargetIntoWindow(win, { html, url, baseUrl, allowOrigin, cookieHeader, deviceToken }) {
     let docId = null;
     try {
       const normalizedAllowOrigin = extractSafeHttpOrigin(allowOrigin);
@@ -644,10 +746,9 @@ class ElectronPdfRenderer {
         this._activeJobAllowOrigin =
           normalizedAllowOrigin && targetOrigin === normalizedAllowOrigin ? normalizedAllowOrigin : null;
 
-        const sanitizedCookie =
-          typeof cookieHeader === 'string' ? cookieHeader.replace(/[\r\n]+/g, '').trim() : '';
-        if (sanitizedCookie) {
-          await win.loadURL(url, { extraHeaders: `Cookie: ${sanitizedCookie}\n` });
+        const extraHeaders = buildAuthExtraHeaders(cookieHeader, deviceToken);
+        if (extraHeaders) {
+          await win.loadURL(url, { extraHeaders });
         } else {
           await win.loadURL(url);
         }
@@ -1022,6 +1123,7 @@ class ElectronPdfRenderer {
           url,
           allowOrigin: options.allowOrigin,
           cookieHeader: options.cookieHeader,
+          deviceToken: options.deviceToken,
         });
         if (win.webContents && typeof win.webContents.setZoomFactor === 'function') {
           try {
@@ -1033,22 +1135,134 @@ class ElectronPdfRenderer {
           return { success: false, error: 'Print window destroyed unexpectedly' };
         }
 
-        let effectivePrintOpts = electronPrintOpts;
+        const runSinglePrint = (optsToPrint) =>
+          new Promise((resolve) => {
+            try {
+              win.webContents.print(optsToPrint, (success, failureReason) => {
+                resolve({ success: Boolean(success), failureReason: failureReason || '' });
+              });
+            } catch (printErr) {
+              resolve({
+                success: false,
+                failureReason: printErr?.message || 'print_invocation_threw',
+              });
+            }
+          });
+
         if (autoMeasureThermalHeight) {
-          const measuredPageSize = await measureThermalReceiptPageSize(win, autoMeasureThermalHeight);
-          if (measuredPageSize) {
-            effectivePrintOpts = {
-              ...(electronPrintOpts || {}),
-              pageSize: measuredPageSize,
+          const domCheck = await inspectThermalReceiptDom(win);
+          if (!domCheck.ok) {
+            this.logger?.warn?.(
+              `[ElectronPdfRenderer] Aborted blank/error thermal print: ${domCheck.error || 'missing receipt root'}`
+            );
+            return {
+              success: false,
+              failureReason: 'thermal_content_invalid',
+              error: domCheck.error || 'تعذر تحميل محتوى الفاتورة الحرارية من الخادم.',
             };
           }
+
+          const measuredPageSize = await measureThermalReceiptPageSize(
+            win,
+            autoMeasureThermalHeight,
+            domCheck.heightPx
+          );
+
+          const rawRepeat =
+            options.thermalCopies !== undefined
+              ? Number(options.thermalCopies)
+              : electronPrintOpts?.copies !== undefined
+                ? Number(electronPrintOpts.copies)
+                : 1;
+          const repeatCopies = Number.isFinite(rawRepeat)
+            ? Math.max(1, Math.min(3, Math.trunc(rawRepeat)))
+            : 1;
+
+          const baseThermalOpts = { ...(electronPrintOpts || {}) };
+          delete baseThermalOpts.copies;
+          delete baseThermalOpts.pageSize;
+          delete baseThermalOpts.usePrinterDefaultPageSize;
+
+          const preferDriverDefault = Boolean(
+            electronPrintOpts &&
+              electronPrintOpts.usePrinterDefaultPageSize === true &&
+              supportsUsePrinterDefaultPageSize()
+          );
+
+          const candidateQueue = [];
+          if (preferDriverDefault) {
+            candidateQueue.push({
+              strategy: 'printer-default-page-size',
+              opts: { ...baseThermalOpts, usePrinterDefaultPageSize: true },
+            });
+            if (measuredPageSize) {
+              candidateQueue.push({
+                strategy: 'measured-micron-page-size',
+                opts: { ...baseThermalOpts, pageSize: measuredPageSize },
+              });
+            }
+          } else {
+            if (measuredPageSize) {
+              candidateQueue.push({
+                strategy: 'measured-micron-page-size',
+                opts: { ...baseThermalOpts, pageSize: measuredPageSize },
+              });
+            }
+            if (supportsUsePrinterDefaultPageSize()) {
+              candidateQueue.push({
+                strategy: 'printer-default-page-size',
+                opts: { ...baseThermalOpts, usePrinterDefaultPageSize: true },
+              });
+            }
+          }
+          candidateQueue.push({
+            strategy: 'minimal-driver-fallback',
+            opts: {
+              silent: baseThermalOpts.silent !== false,
+              printBackground: true,
+              deviceName: baseThermalOpts.deviceName || '',
+              margins: { marginType: 'custom', top: 0, bottom: 0, left: 0, right: 0 },
+            },
+          });
+
+          let winningOpts = null;
+          let lastResult = { success: false, failureReason: 'thermal_print_failed' };
+
+          for (const candidate of candidateQueue) {
+            const attemptRes = await runSinglePrint(candidate.opts);
+            lastResult = attemptRes;
+            if (attemptRes.success) {
+              winningOpts = candidate.opts;
+              break;
+            }
+            const reasonLower = String(attemptRes.failureReason || '').toLowerCase();
+            this.logger?.warn?.(
+              `[ElectronPdfRenderer] Thermal print strategy "${candidate.strategy}" failed (${attemptRes.failureReason || 'unknown'})`
+            );
+            if (reasonLower.includes('cancel') || reasonLower.includes('invalid devicename')) {
+              break;
+            }
+          }
+
+          if (!winningOpts) {
+            return lastResult;
+          }
+
+          for (let copyIdx = 2; copyIdx <= repeatCopies; copyIdx += 1) {
+            if (this._isWindowDestroyed(win)) break;
+            const copyRes = await runSinglePrint(winningOpts);
+            if (!copyRes.success) {
+              this.logger?.warn?.(
+                `[ElectronPdfRenderer] Thermal copy ${copyIdx}/${repeatCopies} failed (${copyRes.failureReason || 'unknown'})`
+              );
+              return copyRes;
+            }
+          }
+
+          return lastResult;
         }
 
-        return await new Promise((resolve) => {
-          win.webContents.print(effectivePrintOpts, (success, failureReason) => {
-            resolve({ success: Boolean(success), failureReason: failureReason || '' });
-          });
-        });
+        return await runSinglePrint(electronPrintOpts);
       } finally {
         this._activeJobAllowOrigin = null;
         this._activeJobLoopbackOrigin = null;
@@ -1248,6 +1462,9 @@ class ElectronPdfRenderer {
 module.exports = {
   ElectronPdfRenderer,
   measureThermalReceiptPageSize,
+  inspectThermalReceiptDom,
+  supportsUsePrinterDefaultPageSize,
+  buildAuthExtraHeaders,
   timingSafeTokenMatch,
   isAllowedLoopbackUrl,
   normalizeSafeLoopbackBaseUrl,

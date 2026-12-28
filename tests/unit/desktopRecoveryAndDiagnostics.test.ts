@@ -961,6 +961,36 @@ function suite6_CrossDomainAndTimeoutChecks() {
   );
   assert.ok(bannerSrc.includes("'stable' | 'beta' | 'legacy'"), 'UpdateNotificationBanner must type legacy channel');
   assert.ok(!bannerSrc.includes('لاحقاً (عند الإغلاق)'), 'UpdateNotificationBanner must not claim install-on-quit');
+  assert.ok(
+    bannerSrc.includes('formatUserFriendlyReleaseNotes'),
+    'UpdateNotificationBanner must format raw HTML/Markdown release notes cleanly for end users'
+  );
+
+  // Verify release notes formatter strips HTML, file paths, and SHA-256 noise into clean Arabic bullets
+  const { formatUserFriendlyReleaseNotes } = require('../../apps/web/src/lib/releaseNotesFormatter');
+  const htmlSample = `
+    <h2>تحديث نظام المختبرات الطبية (v2.7.1-beta.1)</h2>
+    <ul>
+      <li><strong>إصلاح طابعة الفواتير</strong> (<code>apps/web/src/lib/posReceiptHtml.ts</code>) — 2026-12-28</li>
+      <li>إضافة دعم جهاز Snibe MAGLUMI X3</li>
+      <li>بصمة التحقق الرقمية (SHA-256): <code>${'a'.repeat(64)}</code></li>
+      <li>التحقق الشامل: npm run verify typecheck test:unit 91/91</li>
+    </ul>
+  `;
+  const formatted = formatUserFriendlyReleaseNotes(htmlSample);
+  assert.equal(formatted.items.length, 2, 'Formatter must keep only clean user-facing bullets');
+  assert.ok(formatted.items[0].includes('إصلاح طابعة الفواتير') && !formatted.items[0].includes('posReceiptHtml.ts'));
+  assert.ok(!formatted.items.some((x: string) => /<[^>]+>|SHA-256|test:unit/i.test(x)));
+
+  const publishMod = require(path.join(ROOT, 'tools', 'deploy', 'publish_desktop_release.js'));
+  const friendlyFromChangelog = publishMod.getUserFriendlyReleaseNotes('2.7.1-beta.1');
+  assert.ok(
+    typeof friendlyFromChangelog === 'string' &&
+      friendlyFromChangelog.length > 0 &&
+      !friendlyFromChangelog.includes('apps/web/') &&
+      !friendlyFromChangelog.includes('npm run verify'),
+    'publish_desktop_release.getUserFriendlyReleaseNotes must extract plain Arabic notes without developer jargon'
+  );
 
   const preloadSrc = fs.readFileSync(path.join(DESKTOP_DIR, 'preload.js'), 'utf8');
   assert.ok(preloadSrc.includes("ipcRenderer.invoke('backup:list-pre-update')"));

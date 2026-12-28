@@ -464,10 +464,10 @@ export default function Step4SecurityReports({
             onChange={(checked) => {
               update({ showPreviousResults: checked });
               onNotify(
-                checked ? 'success' : 'info',
+                'info',
                 checked
-                  ? 'تم تفعيل إظهار النتيجة السابقة افتراضياً في التقارير المطبوعة ✓'
-                  : 'تم إخفاء النتيجة السابقة افتراضياً من التقارير المطبوعة'
+                  ? 'تم تفعيل إظهار النتيجة السابقة في المسودة — اضغط «حفظ واعتماد» لتثبيته'
+                  : 'تم إخفاء النتيجة السابقة في المسودة — اضغط «حفظ واعتماد» لتثبيته'
               );
             }}
           />
@@ -480,10 +480,10 @@ export default function Step4SecurityReports({
             onChange={(checked) => {
               update({ enableCbcDiagnosticReport: checked });
               onNotify(
-                checked ? 'success' : 'info',
+                'info',
                 checked
-                  ? 'تم تفعيل التقرير التشخيصي التلقائي لفحص صورة الدم (CBC) ✓'
-                  : 'تم إيقاف التقرير التشخيصي لفحص صورة الدم (CBC)'
+                  ? 'تم تفعيل التقرير التشخيصي لـ CBC في المسودة — اضغط «حفظ واعتماد» لتثبيته'
+                  : 'تم إيقاف التقرير التشخيصي لـ CBC في المسودة — اضغط «حفظ واعتماد» لتثبيته'
               );
             }}
           />
@@ -496,10 +496,10 @@ export default function Step4SecurityReports({
             onChange={(checked) => {
               update({ enableSfaDiagnosticReport: checked });
               onNotify(
-                checked ? 'success' : 'info',
+                'info',
                 checked
-                  ? 'تم تفعيل التقرير التشخيصي التلقائي للسائل المنوي (S.F.A) ✓'
-                  : 'تم إيقاف التقرير التشخيصي للسائل المنوي (S.F.A)'
+                  ? 'تم تفعيل التقرير التشخيصي لـ S.F.A في المسودة — اضغط «حفظ واعتماد» لتثبيته'
+                  : 'تم إيقاف التقرير التشخيصي لـ S.F.A في المسودة — اضغط «حفظ واعتماد» لتثبيته'
               );
             }}
           />
@@ -516,7 +516,7 @@ export default function Step4SecurityReports({
               description="تقرير حديث شامل مع الرسوم التشريحية التوضيحية"
               onClick={() => {
                 update({ sfaReportTemplate: 'ADVANCED_3PAGE' });
-                onNotify('success', 'تم اعتماد قالب السائل المنوي المتقدم (3 صفحات + رسوم تشريحية) ✓');
+                onNotify('info', 'تم اختيار قالب السائل المنوي المتقدم (3 صفحات) في المسودة — اضغط «حفظ واعتماد» لتثبيته');
               }}
             />
             <SegmentedOption
@@ -525,7 +525,7 @@ export default function Step4SecurityReports({
               description="القالب الكلاسيكي المدمج في صفحتين"
               onClick={() => {
                 update({ sfaReportTemplate: 'CLASSIC_2PAGE' });
-                onNotify('success', 'تم اعتماد قالب السائل المنوي السابق (صفحتان كلاسيكي) ✓');
+                onNotify('info', 'تم اختيار قالب السائل المنوي الكلاسيكي (صفحتان) في المسودة — اضغط «حفظ واعتماد» لتثبيته');
               }}
             />
           </div>
@@ -550,10 +550,10 @@ export default function Step4SecurityReports({
           onChange={(checked) => {
             update({ showManualCbcHistograms: checked });
             onNotify(
-              checked ? 'success' : 'info',
+              'info',
               checked
-                ? 'تم تفعيل دايكرام (منحنيات) صورة الدم للإدخال اليدوي ✓'
-                : 'تم إيقاف المنحنيات التوضيحية (ستظهر منحنيات جهاز التحليل الحقيقية فقط)',
+                ? 'تم تفعيل منحنيات صورة الدم للإدخال اليدوي في المسودة — اضغط «حفظ واعتماد» لتثبيته'
+                : 'تم إيقاف المنحنيات التوضيحية في المسودة — اضغط «حفظ واعتماد» لتثبيته',
               'منحنيات صورة الدم'
             );
           }}
@@ -588,7 +588,7 @@ export default function Step4SecurityReports({
                 key={tpl.id}
                 onClick={() => {
                   update({ cbcLayoutTemplate: tpl.id });
-                  onNotify('success', `تم اختيار تصميم CBC: ${tpl.nameAr}`, 'قالب فحص الدم');
+                  onNotify('info', `تم اختيار تصميم CBC (${tpl.nameAr}) في المسودة — اضغط «حفظ واعتماد» لتثبيته`, 'قالب فحص الدم');
                 }}
                 style={{
                   padding: '10px 12px',

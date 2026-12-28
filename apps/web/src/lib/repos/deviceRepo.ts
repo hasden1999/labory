@@ -868,51 +868,59 @@ const CHEMISTRY_ALIAS_GROUPS: readonly (readonly string[])[] = [
 const IMMUNOLOGY_ALIAS_GROUPS: readonly (readonly string[])[] = [
   ['T4', 'TT4'],
   ['T3', 'TT3'],
-  ['ANTI-TPO', 'TPO', 'TPO-AB', 'ATPO'],
-  ['ANTI-TG', 'TG-AB', 'ATG'],
-  ['PRL', 'PROL'],
-  ['PROG', 'PRG', 'P4'],
-  ['TESTO', 'TEST', 'TT'],
-  ['FTESTO', 'FREE-TESTO'],
+  ['ANTI-TPO', 'TPO', 'TPO-AB', 'TPOAB', 'ATPO'],
+  ['ANTI-TG', 'TG-AB', 'TGAB', 'ATG'],
+  ['TGL', 'TG', 'THYROGLOBULIN'],
+  ['PRL', 'PROL', 'PROLACTIN'],
+  ['E2', 'ESTRADIOL'],
+  ['PROG', 'PRG', 'P4', 'PG', 'PROGESTERONE'],
+  ['TESTO', 'TEST', 'TT', 'TESTOSTERONE'],
+  ['FTESTO', 'FREE-TESTO', 'FREE TESTOSTERONE'],
   ['DHEAS', 'DHEA-S'],
-  ['BHCG', 'HCG', 'B-HCG', 'Β-HCG'],
+  ['BHCG', 'HCG', 'B-HCG', 'Β-HCG', 'HCG/Β-HCG', 'TOTAL HCG', 'BETA-HCG'],
   ['17-OHP', '17OHP', '17-HYDROXYPROGESTERONE'],
-  ['VITD', 'VIT-D', '25-OH-VD', '25-OH VD', '25-OH-D', '25OHD', 'VITAMIN D'],
-  ['B12', 'VB12', 'VITB12', 'VIT-B12', 'VIT B12'],
+  ['ESTRIOL', 'E3', 'UE3'],
+  ['VITD', 'VIT-D', 'VD', '25-OH-VD', '25-OH VD', '25-OH VITAMIN D', '25-OH-D', '25OHD', 'VITAMIN D'],
+  ['B12', 'VB12', 'VITB12', 'VIT-B12', 'VIT B12', 'VITAMIN B12'],
   ['FOL', 'FOLATE', 'FA'],
-  ['FERR', 'FER'],
+  ['FERR', 'FER', 'FERRITIN'],
   ['INS', 'INSULIN'],
-  ['CPEP', 'C-PEP', 'CPEPTIDE'],
+  ['CPEP', 'C-PEP', 'CPEPTIDE', 'C-PEPTIDE'],
   ['CORT', 'CORTISOL', 'CORT-AM', 'CORT-PM'],
-  ['PTH', 'IPTH'],
+  ['PTH', 'IPTH', 'INTACT PTH'],
   ['GH', 'HGH'],
   ['IGF1', 'IGF-1'],
+  ['CALCITONIN', 'CT'],
+  ['ALDO', 'ALDOSTERONE'],
   ['PSA', 'TPSA', 'PSA-TOT'],
   ['FPSA', 'F-PSA', 'PSA-FREE'],
-  ['CA125', 'CA-125'],
-  ['CA153', 'CA15-3'],
-  ['CA199', 'CA19-9'],
-  ['CA724', 'CA72-4'],
-  ['CYFRA', 'CYFRA21-1'],
-  ['TROP-I', 'CTNI', 'TNI', 'CARD-TNI'],
+  ['CA125', 'CA-125', 'CA 125'],
+  ['CA153', 'CA15-3', 'CA 15-3'],
+  ['CA199', 'CA19-9', 'CA 19-9'],
+  ['CA724', 'CA72-4', 'CA 72-4'],
+  ['CYFRA', 'CYFRA21-1', 'CYFRA 21-1'],
+  ['TROP-I', 'CTNI', 'HS-CTNI', 'TNI', 'CARD-TNI', 'TROPONIN I'],
+  ['CKMB', 'CK-MB'],
   ['NTPROBNP', 'NT-PROBNP'],
+  ['MYO', 'MYOGLOBIN'],
   ['DDIMER', 'D-DIMER'],
   ['PCT', 'PCT-QUANT'],
   ['IL6', 'IL-6'],
   ['HBSAB', 'ANTI-HBS'],
+  ['HBEAB', 'ANTI-HBE'],
   ['HBCAB', 'ANTI-HBC', 'ANTI-HBC-TOT'],
   ['HCV', 'HCVAB', 'ANTI-HCV'],
-  ['HIV', 'HIV-COMBO'],
-  ['TP', 'SYPH', 'SYPHILIS', 'SYPH-EIA'],
-  ['TOXO-G', 'TOXIGG', 'TOXO-IGG'],
-  ['TOXO-M', 'TOXIGM', 'TOXO-IGM'],
-  ['RUB-G', 'RUBIGG', 'RUB-IGG'],
-  ['RUB-M', 'RUBIGM', 'RUB-IGM'],
-  ['CMV-G', 'CMVIGG', 'CMV-IGG'],
-  ['CMV-M', 'CMVIGM', 'CMV-IGM'],
-  ['HSV-G', 'HSV-IGG', 'HSV1-IGG'],
-  ['HSV-M', 'HSV-IGM'],
-  ['IGE', 'TIGE'],
+  ['HIV', 'HIV-COMBO', 'HIV AB/AG COMBI'],
+  ['TP', 'ANTI-TP', 'SYPH', 'SYPHILIS', 'SYPH-EIA'],
+  ['TOXO-G', 'TOXIGG', 'TOXO-IGG', 'TOXO IGG'],
+  ['TOXO-M', 'TOXIGM', 'TOXO-IGM', 'TOXO IGM'],
+  ['RUB-G', 'RUBIGG', 'RUB-IGG', 'RUBELLA IGG'],
+  ['RUB-M', 'RUBIGM', 'RUB-IGM', 'RUBELLA IGM'],
+  ['CMV-G', 'CMVIGG', 'CMV-IGG', 'CMV IGG'],
+  ['CMV-M', 'CMVIGM', 'CMV-IGM', 'CMV IGM'],
+  ['HSV-G', 'HSV-IGG', 'HSV1-IGG', 'HSV-1/2 IGG'],
+  ['HSV-M', 'HSV-IGM', 'HSV-1/2 IGM'],
+  ['IGE', 'TIGE', 'TOTAL IGE'],
 ];
 
 const CBC_ALIAS_GROUPS: readonly (readonly string[])[] = [
@@ -920,7 +928,7 @@ const CBC_ALIAS_GROUPS: readonly (readonly string[])[] = [
   ['HCT', 'PCV'],
 ];
 
-const AMBIGUOUS_CROSS_CATEGORY_CODES = new Set(['TP', 'PCT']);
+const AMBIGUOUS_CROSS_CATEGORY_CODES = new Set(['TP', 'PCT', 'TG', 'CT']);
 
 export function getClinicalAliasCandidates(
   rawCode: string,
@@ -970,7 +978,7 @@ function isBlockedCatalogTargetForCategory(
 ): boolean {
   const norm = String(catalogCode || '').trim().toUpperCase();
   const cat = String(deviceCategory || '').trim().toUpperCase();
-  if (cat === 'IMMUNOLOGY' && norm === 'TP') return true;
+  if (cat === 'IMMUNOLOGY' && (norm === 'TP' || norm === 'TG' || norm === 'CT')) return true;
   if (cat === 'CBC' && (norm === 'PCT' || norm === 'MONO')) return true;
   return false;
 }

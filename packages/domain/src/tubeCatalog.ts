@@ -48,10 +48,16 @@ export type BarcodeFormatMode =
 export type BarcodeLabelSizePreset =
   | '50x25'
   | '50x30'
+  | '50x35'
   | '40x25'
+  | '40x30'
   | '40x20'
   | '38x25'
+  | '35x25'
+  | '30x20'
+  | '60x30'
   | '60x40'
+  | '25x50'
   | 'custom';
 
 export interface TubeDefinition {
@@ -328,11 +334,23 @@ export const BARCODE_LABEL_PRESETS: Record<
     heightMm: 30,
     descriptionAr: 'مساحة أوسع لأسماء المرضى الطويلة والفحوصات المتعددة',
   },
+  '50x35': {
+    label: '50 × 35 mm',
+    widthMm: 50,
+    heightMm: 35,
+    descriptionAr: 'ملصق متوسط عريض لأسماء المرضى والفحوصات الكثيرة',
+  },
   '40x25': {
     label: '40 × 25 mm',
     widthMm: 40,
     heightMm: 25,
     descriptionAr: 'ملصق متوسط ملائم للأنابيب الرفيعة',
+  },
+  '40x30': {
+    label: '40 × 30 mm',
+    widthMm: 40,
+    heightMm: 30,
+    descriptionAr: 'ملصق شائع في طابعات Xprinter/Rongta للأنابيب والعبوات',
   },
   '40x20': {
     label: '40 × 20 mm',
@@ -346,11 +364,35 @@ export const BARCODE_LABEL_PRESETS: Record<
     heightMm: 25,
     descriptionAr: 'مقاس 1.5" × 1" الشائع في طابعات Zebra/TSC',
   },
+  '35x25': {
+    label: '35 × 25 mm',
+    widthMm: 35,
+    heightMm: 25,
+    descriptionAr: 'ملصق مدمج متوسط للأنابيب القياسية',
+  },
+  '30x20': {
+    label: '30 × 20 mm',
+    widthMm: 30,
+    heightMm: 20,
+    descriptionAr: 'ملصق صغير جداً لأنابيب الأطفال والـ Microtainer',
+  },
+  '60x30': {
+    label: '60 × 30 mm',
+    widthMm: 60,
+    heightMm: 30,
+    descriptionAr: 'ملصق عريض مناسب لأجهزة التحليل ذات القارئ العريض',
+  },
   '60x40': {
     label: '60 × 40 mm',
     widthMm: 60,
     heightMm: 40,
     descriptionAr: 'ملصق كبير لعبوات الإدرار والخروج والزرع',
+  },
+  '25x50': {
+    label: '25 × 50 mm (عمودي)',
+    widthMm: 25,
+    heightMm: 50,
+    descriptionAr: 'رول عمودي (يخرج بطول 50mm وعرض 25mm — يفضّل معه تدوير 90°)',
   },
 };
 
@@ -365,8 +407,8 @@ export function resolveBarcodeLabelDimensions(settings?: {
     const h = Number(settings?.barcodeLabelHeightMm);
     return {
       preset: 'custom',
-      widthMm: Number.isFinite(w) && w >= 25 && w <= 110 ? Math.round(w * 10) / 10 : 50,
-      heightMm: Number.isFinite(h) && h >= 15 && h <= 80 ? Math.round(h * 10) / 10 : 25,
+      widthMm: Number.isFinite(w) && w >= 20 && w <= 110 ? Math.round(w * 10) / 10 : 50,
+      heightMm: Number.isFinite(h) && h >= 15 && h <= 110 ? Math.round(h * 10) / 10 : 25,
     };
   }
   const found = BARCODE_LABEL_PRESETS[rawPreset as Exclude<BarcodeLabelSizePreset, 'custom'>];

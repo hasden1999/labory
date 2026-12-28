@@ -317,6 +317,8 @@ export default function AuditLogsPage() {
         setAuthMode(res.authMode);
         if (res.authMode === 'MULTI_USER') {
           setIsOwnerAllowed(Boolean(res.authenticated && res.user?.role === 'OWNER'));
+        } else if (res.user?.deviceRole) {
+          setIsOwnerAllowed(res.user.role === 'OWNER');
         } else {
           setIsOwnerAllowed(true);
         }

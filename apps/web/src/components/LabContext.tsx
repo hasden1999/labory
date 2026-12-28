@@ -8,10 +8,30 @@ import { type LabSupervisor, hasConfiguredSupervisor } from '../lib/supervisors'
 import type { CustomAntibioticItem } from '../lib/labStoreTypes';
 import {
   DEFAULT_POS_RECEIPT_CONFIG,
+  type PosReceiptAlignment,
+  type PosReceiptBarcodeSize,
   type PosReceiptCashDrawerPin,
+  type PosReceiptDensity,
   type PosReceiptPaperWidth,
   type PosReceiptPriceMode,
+  type PosReceiptQrSize,
 } from '../lib/posReceiptConfig';
+import type { BarcodeLabelSizePreset } from '@lab-manager/domain';
+import {
+  DEFAULT_BARCODE_ADVANCED_CONFIG,
+  type BarcodeBarHeightMode,
+  type BarcodeDriverMode,
+  type BarcodeLayoutStyle,
+  type BarcodePrintMode,
+  type BarcodeQuietZoneMode,
+  type BarcodeRotationDeg,
+  type BarcodeTimeFormat,
+  type BarcodeTubeTagLang,
+} from '../lib/barcodeConfig';
+import {
+  DEFAULT_PAIRED_DEVICE_ROLE,
+  type PairedDeviceRole,
+} from '../lib/lanDeviceRoles';
 import type { SpecializedFormRangesConfig } from '../lib/specializedFormRanges';
 import {
   ensureClientCacheVersionSynced,
@@ -31,6 +51,7 @@ export interface LabProfile {
   whatsappAutoSendEnabled?: boolean;
   autoUpdateEnabled?: boolean;
   authMode?: 'SINGLE_USER' | 'MULTI_USER';
+  defaultLanDeviceRole?: PairedDeviceRole;
   lockReportsAfterPrint?: boolean;
   currency: string;
   address: string;
@@ -172,7 +193,7 @@ export interface LabProfile {
   specializedFormRanges?: SpecializedFormRangesConfig;
   printerPrefs?: Record<string, any>;
   barcodePrinterName?: string;
-  barcodeLabelSize?: '50x25' | '50x30' | '40x25' | '40x20' | '38x25' | '60x40' | 'custom';
+  barcodeLabelSize?: BarcodeLabelSizePreset;
   barcodeLabelWidthMm?: number;
   barcodeLabelHeightMm?: number;
   barcodeFormat?: 'SHORT_DASH' | 'NUMERIC_COMPACT' | 'PREFIXED' | 'SAMPLE_ONLY';
@@ -189,6 +210,17 @@ export interface LabProfile {
   barcodeOffsetXMm?: number;
   barcodeOffsetYMm?: number;
   barcodePrintScale?: number;
+  barcodeRotationDeg?: BarcodeRotationDeg;
+  barcodeDriverMode?: BarcodeDriverMode;
+  barcodePrintMode?: BarcodePrintMode;
+  barcodeLayoutStyle?: BarcodeLayoutStyle;
+  barcodeBarHeightMode?: BarcodeBarHeightMode;
+  barcodeQuietZoneMode?: BarcodeQuietZoneMode;
+  barcodeHighContrast?: boolean;
+  barcodeFontScale?: number;
+  barcodeShowHumanText?: boolean;
+  barcodeTubeTagLang?: BarcodeTubeTagLang;
+  barcodeTimeFormat?: BarcodeTimeFormat;
   barcodeShowLabName?: boolean;
   barcodeShowAgeSex?: boolean;
   barcodeShowTime?: boolean;
@@ -211,11 +243,25 @@ export interface LabProfile {
   posReceiptPrinterName?: string;
   posReceiptPaperWidth?: PosReceiptPaperWidth;
   posReceiptPrintableWidthMm?: number;
+  posReceiptOffsetXMm?: number;
+  posReceiptTopMarginMm?: number;
+  posReceiptSidePaddingMm?: number;
+  posReceiptAlignment?: PosReceiptAlignment;
   posReceiptFontScale?: number;
+  posReceiptDensity?: PosReceiptDensity;
+  posReceiptBoldMode?: boolean;
+  posReceiptBarcodeSize?: PosReceiptBarcodeSize;
+  posReceiptQrSize?: PosReceiptQrSize;
   posReceiptCopies?: number;
   posReceiptFeedExtraMm?: number;
+  posReceiptSilentPrint?: boolean;
   posReceiptPriceMode?: PosReceiptPriceMode;
   posReceiptAutoPrintOnSave?: boolean;
+  posReceiptTitle?: string;
+  posReceiptShowLabContact?: boolean;
+  posReceiptShowPatientPhone?: boolean;
+  posReceiptShowTestIndex?: boolean;
+  posReceiptShowSignatureLine?: boolean;
   posReceiptShowBarcode?: boolean;
   posReceiptShowQr?: boolean;
   posReceiptShowDoctor?: boolean;
@@ -257,6 +303,7 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   whatsappAutoSendEnabled: false,
   autoUpdateEnabled: true,
   authMode: 'SINGLE_USER',
+  defaultLanDeviceRole: DEFAULT_PAIRED_DEVICE_ROLE,
   lockReportsAfterPrint: false,
   currency: 'د.ع',
   address: '',
@@ -367,6 +414,7 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   favoriteTestIds: [],
   hiddenQuickBundles: [],
   customAntibiotics: [],
+  ...DEFAULT_BARCODE_ADVANCED_CONFIG,
   ...DEFAULT_POS_RECEIPT_CONFIG,
 };
 

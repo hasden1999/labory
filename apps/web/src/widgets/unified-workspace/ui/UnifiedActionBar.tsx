@@ -646,7 +646,6 @@ export default function UnifiedActionBar({
       void printSamplePosReceipt({
         sampleId: String(sampleObj.id),
         labProfile,
-        silent: true,
       }).then((res) => {
         if (res.success) {
           toast.info(
@@ -1609,7 +1608,6 @@ export default function UnifiedActionBar({
       const res = await printSamplePosReceipt({
         sampleId: String(target.id),
         labProfile,
-        silent: true,
       });
       if (res.success) {
         lastAutoPrintedPosReceiptFpRef.current = buildPosReceiptPrintFingerprint(target);

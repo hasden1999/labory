@@ -152,9 +152,13 @@ async function run() {
   await initDbWAL();
   const { POST: postPreviewRoute } = await import('../../apps/web/src/app/api/templates/preview/route');
   const { getSharedBrowser, closeSharedBrowser } = await import('../../apps/web/src/lib/puppeteerLauncher');
-  const { computeDesignerSettingsDiff, createInitialSnapshot } = await import(
-    '../../apps/web/src/components/workspace/designer/designerState'
-  );
+  const {
+    computeDesignerSettingsDiff,
+    createInitialSnapshot,
+    hydrateSnapshotFromServerProfile,
+    resolveDesignerPrimaryCommitScope,
+  } = await import('../../apps/web/src/components/workspace/designer/designerState');
+  const { getSettingsSql, updateSettingsSql } = await import('../../apps/web/src/lib/repos/settingsLicenseRepo');
 
   // 1. All 39 templates carry recommended colors (no colorless modern templates!)
   assert.equal(REPORT_HEADER_OPTIONS.length, 39, 'Expected 39 report templates');
@@ -578,6 +582,126 @@ async function run() {
       assert.ok(!noLogoHtml.includes('viewBox="0 0 80 80"'), 'logoSource="none" must not render vector emblem');
 
       console.log('  ✔ 6. All newly wired controls (method, showRangeBar, reportTitleFontSize, accreditationBadge, showLabLicense, emblemPlacement, showFooterSignature, logoSource) verified in live Chromium DOM.');
+    }
+
+    // 7. Regression: Global Search + Cross-Scope Commit (Appearance & Security) + Legacy watermarkEnabled round-trip
+    {
+      // 7a. Pure scope resolver across search, cross-tab edits & mixed-scope edits
+      assert.equal(
+        resolveDesignerPrimaryCommitScope({
+          activeStep: 'STEP1_TEMPLATE',
+          isSearching: true,
+          isAppearanceDirty: false,
+          isSecurityDirty: true,
+        }),
+        'security',
+        'Searching from an appearance tab and editing a security/clinical setting must commit security scope'
+      );
+      assert.equal(
+        resolveDesignerPrimaryCommitScope({
+          activeStep: 'SECURITY_PANEL',
+          isSearching: true,
+          isAppearanceDirty: true,
+          isSecurityDirty: false,
+        }),
+        'appearance',
+        'Searching from security panel and editing an appearance setting must commit appearance scope'
+      );
+      assert.equal(
+        resolveDesignerPrimaryCommitScope({
+          activeStep: 'STEP1_TEMPLATE',
+          isSearching: true,
+          isAppearanceDirty: true,
+          isSecurityDirty: true,
+        }),
+        'all',
+        'Modifying both appearance and security settings (e.g. via Search or Quick Presets) must commit all scopes atomically'
+      );
+      assert.equal(
+        resolveDesignerPrimaryCommitScope({
+          activeStep: 'SECURITY_PANEL',
+          isSearching: false,
+          isAppearanceDirty: true,
+          isSecurityDirty: false,
+        }),
+        'appearance',
+        'Toggling any of the 8 appearance visibility switches inside SECURITY_PANEL must still be committable'
+      );
+      assert.equal(
+        resolveDesignerPrimaryCommitScope({
+          activeStep: 'STEP1_TEMPLATE',
+          isSearching: false,
+          isAppearanceDirty: true,
+          isSecurityDirty: false,
+        }),
+        'appearance',
+        'Normal appearance-only edit stays on appearance scope'
+      );
+
+      // 7b. End-to-end SQLite commit + re-hydration leaves ZERO dirty keys across both scopes (including legacy watermarkEnabled=true -> enableWatermark=false)
+      await updateSettingsSql({
+        watermarkEnabled: true,
+        enableWatermark: true,
+        enableQrCode: false,
+        topMarginMm: 10,
+      } as any);
+      const baselineFromDb = await getSettingsSql();
+      const baseSnap = hydrateSnapshotFromServerProfile(baselineFromDb as any, createInitialSnapshot(baselineFromDb as any));
+
+      const mixedDraft = {
+        ...baseSnap,
+        topMarginMm: 14,
+        enableWatermark: false,
+        enableQrCode: true,
+        showPreviousResults: !baseSnap.showPreviousResults,
+      };
+      const appDiff = computeDesignerSettingsDiff(baseSnap, mixedDraft, 'appearance');
+      const secDiff = computeDesignerSettingsDiff(baseSnap, mixedDraft, 'security');
+      assert.ok(appDiff.changedKeys.includes('topMarginMm'));
+      assert.ok(secDiff.changedKeys.includes('enableWatermark'));
+      assert.ok(secDiff.changedKeys.includes('enableQrCode'));
+      assert.ok(secDiff.changedKeys.includes('showPreviousResults'));
+
+      const scope = resolveDesignerPrimaryCommitScope({
+        activeStep: 'STEP1_TEMPLATE',
+        isSearching: true,
+        isAppearanceDirty: appDiff.changedKeys.length > 0,
+        isSecurityDirty: secDiff.changedKeys.length > 0,
+      });
+      assert.equal(scope, 'all');
+
+      const commitDiff = computeDesignerSettingsDiff(baseSnap, mixedDraft, scope);
+      const saved = await updateSettingsSql(commitDiff.patch);
+      const reloaded = await getSettingsSql();
+      assert.equal(reloaded.enableWatermark, false, 'Disabling enableWatermark must not revert due to stale legacy watermarkEnabled=true');
+      assert.equal(reloaded.enableQrCode, true);
+      assert.equal(reloaded.topMarginMm, 14);
+      assert.equal(reloaded.showPreviousResults, mixedDraft.showPreviousResults);
+
+      const postCommitBaseline = hydrateSnapshotFromServerProfile(saved as any, mixedDraft);
+      const postAppDiff = computeDesignerSettingsDiff(postCommitBaseline, postCommitBaseline, 'appearance');
+      const postSecDiff = computeDesignerSettingsDiff(postCommitBaseline, postCommitBaseline, 'security');
+      assert.equal(postAppDiff.changedKeys.length, 0);
+      assert.equal(postSecDiff.changedKeys.length, 0);
+
+      // 7c. Static guard in PaperDesignerV2.tsx ensuring search edits are never blocked or silently skipped on Save
+      const designerSrc = fs.readFileSync(
+        path.join(rootDir, 'apps/web/src/components/workspace/PaperDesignerV2.tsx'),
+        'utf8'
+      );
+      assert.ok(
+        designerSrc.includes('resolveDesignerPrimaryCommitScope'),
+        'PaperDesignerV2 must route Save via resolveDesignerPrimaryCommitScope'
+      );
+      assert.ok(
+        designerSrc.includes('onClick={() => handleOpenCommitModal(primaryCommitScope)}'),
+        'Primary Save button must commit primaryCommitScope rather than hardcoding activeStep'
+      );
+      assert.ok(
+        designerSrc.includes('disabled={saving || !isAnyDirty}'),
+        'Primary Save button must enable whenever any scope (appearance or security) is dirty'
+      );
+      console.log('  ✔ 7. Search cross-scope commit, leave-guard cleanliness & legacy watermarkEnabled persistence verified.');
     }
   } finally {
     await page.close().catch(() => {});

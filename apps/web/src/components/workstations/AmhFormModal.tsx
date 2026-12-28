@@ -182,6 +182,7 @@ export const AMH_ANALYZER_PRESETS = [
   'Roche Cobas (ECLIA)',
   'Beckman Coulter Access',
   'Snibe Maglumi (CLIA)',
+  'Snibe MAGLUMI X3 (CLIA)',
   'Mindray CL-Series',
   'Enzyme Immunoassay (ELISA)',
 ];

@@ -32,6 +32,7 @@ import {
   logoutAuthSession,
 } from '../../../lib/adminAuth';
 import { canRoleAccessRoute } from '../../../lib/staffRoles';
+import { canPairedDeviceRoleAccessRoute } from '../../../lib/lanDeviceRoles';
 import {
   flushIntakeBeforeNavigation,
   hasPendingIntakeChanges,
@@ -260,7 +261,13 @@ export default function ReceptionSidebar() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileOpen]);
 
-  const isOwner = authMode === 'SINGLE_USER' || authUser?.role === 'OWNER';
+  const isRestrictedLanDevice =
+    authMode === 'SINGLE_USER' &&
+    Boolean(authUser?.deviceRole) &&
+    authUser?.role !== 'OWNER';
+  const isOwner =
+    (authMode === 'SINGLE_USER' && !isRestrictedLanDevice) ||
+    authUser?.role === 'OWNER';
 
   const navGroups: SidebarNavGroup[] = [
     {
@@ -318,6 +325,15 @@ export default function ReceptionSidebar() {
           .map((group) => ({
             ...group,
             items: group.items.filter((item) => canRoleAccessRoute(authUser.role, item.href)),
+          }))
+          .filter((group) => group.items.length > 0)
+      : isRestrictedLanDevice && authUser?.deviceRole
+      ? navGroups
+          .map((group) => ({
+            ...group,
+            items: group.items.filter((item) =>
+              canPairedDeviceRoleAccessRoute(authUser.deviceRole, item.href)
+            ),
           }))
           .filter((group) => group.items.length > 0)
       : navGroups;

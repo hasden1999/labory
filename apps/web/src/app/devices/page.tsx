@@ -174,21 +174,33 @@ function UnifiedDevicesInventoryView() {
     setShowAddDeviceModal(true);
   };
 
-  const handleOpenEditDevice = (device: any) => {
-    setEditingDeviceId(device.id);
+  const findPresetForDevice = (device: any): DevicePreset | undefined => {
     const devMeta = `${device.brand || ''} ${device.model || ''} ${device.name || ''}`;
     const isBc30 =
       device.id === 'dev-mindray-bc30' ||
       String(device.model || device.name || '').toUpperCase().includes('BC-30');
     const isDymind = /dymind|dh33|dh36/i.test(devMeta);
-    const matchedPreset =
+    const isSnibeX3 = /(?:snibe|maglumi).*\bx3\b|\bmaglumi\s*x3\b/i.test(devMeta);
+
+    return (
       DEVICE_PRESETS.find(
         (p) =>
           (isDymind && p.id === 'dymind_dh33') ||
           (isBc30 && p.id === 'mindray_bc30') ||
+          (isSnibeX3 && p.id === 'snibe_maglumi_x3') ||
           `${p.brand} ${p.model}`.toLowerCase() === (device.name || '').toLowerCase() ||
           (device.model && p.model.toLowerCase() === String(device.model).toLowerCase())
-      ) || defaultBc30Preset;
+      ) ||
+      DEVICE_PRESETS.find((p) => (device.name || '').toLowerCase().includes(p.brand.toLowerCase()))
+    );
+  };
+
+  const handleOpenEditDevice = (device: any) => {
+    setEditingDeviceId(device.id);
+    const isBc30 =
+      device.id === 'dev-mindray-bc30' ||
+      String(device.model || device.name || '').toUpperCase().includes('BC-30');
+    const matchedPreset = findPresetForDevice(device) || defaultBc30Preset;
 
     setSelectedPresetId(matchedPreset?.id || '');
     setDevName(device.name || `${matchedPreset?.brand || ''} ${matchedPreset?.model || ''}`.trim());
@@ -313,15 +325,7 @@ function UnifiedDevicesInventoryView() {
   };
 
   const handleOpenGuideForDevice = (device: any) => {
-    const devMeta = `${device.brand || ''} ${device.model || ''} ${device.name || ''}`;
-    const isDymind = /dymind|dh33|dh36/i.test(devMeta);
-    const matchedPreset = DEVICE_PRESETS.find(
-      (p) =>
-        (isDymind && p.id === 'dymind_dh33') ||
-        `${p.brand} ${p.model}`.toLowerCase() === (device.name || '').toLowerCase() ||
-        (device.model && p.model.toLowerCase() === String(device.model).toLowerCase()) ||
-        (device.name || '').toLowerCase().includes(p.brand.toLowerCase())
-    );
+    const matchedPreset = findPresetForDevice(device);
     setGuideDevice({ name: device.name, preset: matchedPreset || DEVICE_PRESETS[0] });
   };
 

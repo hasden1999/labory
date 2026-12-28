@@ -27,6 +27,13 @@ import {
 import { useToast } from '../Toast';
 import { useConfirmDialog } from '../common/ConfirmModal';
 import { formatEnglishTime } from '../../lib/formatters';
+import {
+  DEFAULT_PAIRED_DEVICE_ROLE,
+  SELECTABLE_PAIRED_DEVICE_ROLES,
+  getPairedDeviceRoleMeta,
+  normalizePairedDeviceRole,
+  type PairedDeviceRole,
+} from '../../lib/lanDeviceRoles';
 
 interface NetworkSettingsPanelProps {
   labProfile: any;
@@ -54,6 +61,12 @@ export default function NetworkSettingsPanel({
   const [serverBaseUrl, setServerBaseUrl] = useState<string>(labProfile?.serverBaseUrl || '');
   const [whatsappAutoSendEnabled, setWhatsappAutoSendEnabled] = useState<boolean>(Boolean(labProfile?.whatsappAutoSendEnabled));
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState<boolean>(labProfile?.autoUpdateEnabled !== false);
+  const [defaultLanDeviceRole, setDefaultLanDeviceRole] = useState<PairedDeviceRole>(() =>
+    normalizePairedDeviceRole(labProfile?.defaultLanDeviceRole, DEFAULT_PAIRED_DEVICE_ROLE)
+  );
+  const [savingDefaultRole, setSavingDefaultRole] = useState(false);
+  const [pendingRoleChoices, setPendingRoleChoices] = useState<Record<string, PairedDeviceRole>>({});
+  const [updatingDeviceRoleId, setUpdatingDeviceRoleId] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [desktopAutostart, setDesktopAutostart] = useState<{
     available: boolean;
@@ -196,6 +209,12 @@ export default function NetworkSettingsPanel({
     return () => clearInterval(interval);
   }, [subTab]);
 
+  useEffect(() => {
+    setDefaultLanDeviceRole(
+      normalizePairedDeviceRole(labProfile?.defaultLanDeviceRole, DEFAULT_PAIRED_DEVICE_ROLE)
+    );
+  }, [labProfile?.defaultLanDeviceRole]);
+
   // Decoupled from web-only server releases: safe verified Thin Client fallback before live API hydrates
   const fallbackThinClientVersion = '2.5.6';
 
@@ -332,22 +351,83 @@ export default function NetworkSettingsPanel({
     }
   };
 
-  const handleApprovePairing = async (requestId: string, role = 'OPERATOR') => {
+  const handleChangeDefaultLanDeviceRole = async (nextRole: PairedDeviceRole) => {
+    const normalized = normalizePairedDeviceRole(nextRole, DEFAULT_PAIRED_DEVICE_ROLE);
+    setDefaultLanDeviceRole(normalized);
+    setSavingDefaultRole(true);
+    try {
+      await updateLabProfile({ defaultLanDeviceRole: normalized });
+      const meta = getPairedDeviceRoleMeta(normalized);
+      toast.success(
+        `تم ضبط الصلاحية الافتراضية للأجهزة الفرعية الجديدة على: ${meta.labelAr}`,
+        'صلاحيات الأجهزة الفرعية'
+      );
+    } catch (e: any) {
+      toast.error(e?.message || 'تعذر حفظ الصلاحية الافتراضية للأجهزة الفرعية', 'خطأ');
+    } finally {
+      setSavingDefaultRole(false);
+    }
+  };
+
+  const handleApprovePairing = async (requestId: string, role?: PairedDeviceRole) => {
+    const effectiveRole = normalizePairedDeviceRole(
+      role ?? pendingRoleChoices[requestId] ?? defaultLanDeviceRole,
+      defaultLanDeviceRole
+    );
     try {
       const res = await fetch('/api/network/devices', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'approve', requestId, role }),
+        body: JSON.stringify({ action: 'approve', requestId, role: effectiveRole }),
       });
       const data = await res.json();
       if (data.success) {
-        toast.success(`تم قبول اقتران الجهاز "${data.device.name}" بنجاح`, 'تم الاقتران');
+        const meta = getPairedDeviceRoleMeta(data.device?.role || effectiveRole);
+        toast.success(
+          `تم قبول اقتران الجهاز "${data.device.name}" بصلاحية (${meta.shortLabelAr}) بنجاح`,
+          'تم الاقتران'
+        );
+        setPendingRoleChoices((prev) => {
+          const next = { ...prev };
+          delete next[requestId];
+          return next;
+        });
         fetchDevices();
       } else {
         toast.error(data.error || 'تعذر اعتماد الجهاز', 'خطأ');
       }
     } catch {
       toast.error('حدث خطأ أثناء اعتماد الجهاز', 'خطأ');
+    }
+  };
+
+  const handleChangeDeviceRole = async (
+    deviceId: string,
+    deviceName: string,
+    nextRole: PairedDeviceRole
+  ) => {
+    setUpdatingDeviceRoleId(deviceId);
+    try {
+      const res = await fetch('/api/network/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set_role', deviceId, role: nextRole }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        const meta = getPairedDeviceRoleMeta(data.device?.role || nextRole);
+        toast.success(
+          `تم تحديث صلاحية الجهاز "${deviceName}" إلى (${meta.shortLabelAr}) فوراً`,
+          'صلاحيات الأجهزة'
+        );
+        fetchDevices();
+      } else {
+        toast.error(data.error || 'تعذر تحديث صلاحية الجهاز', 'خطأ');
+      }
+    } catch {
+      toast.error('حدث خطأ أثناء تحديث صلاحية الجهاز', 'خطأ');
+    } finally {
+      setUpdatingDeviceRoleId(null);
     }
   };
 
@@ -979,6 +1059,69 @@ export default function NetworkSettingsPanel({
             )}
           </div>
 
+          {/* Default Secondary Devices Permission Policy Card */}
+          <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '18px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#059669', fontWeight: 800, fontSize: '15px' }}>
+                <ShieldCheck size={20} />
+                <span>الصلاحية الافتراضية للأجهزة الفرعية عند الربط</span>
+              </div>
+              <span
+                style={{
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  background: getPairedDeviceRoleMeta(defaultLanDeviceRole).badgeBg,
+                  color: getPairedDeviceRoleMeta(defaultLanDeviceRole).badgeColor,
+                  border: `1px solid ${getPairedDeviceRoleMeta(defaultLanDeviceRole).badgeBorder}`,
+                }}
+              >
+                {getPairedDeviceRoleMeta(defaultLanDeviceRole).shortLabelAr}
+              </span>
+            </div>
+
+            <p style={{ margin: '0 0 12px 0', fontSize: '12.5px', color: 'var(--text-muted)', lineHeight: '1.65' }}>
+              بشكل افتراضي عند تثبيت البرنامج، تُمنح أي حاسبة فرعية يتم ربطها بالشبكة المحلية <strong>كامل الصلاحيات</strong> (مطابقة للحاسبة الرئيسية) ما لم يحدد صاحب المختبر صلاحية مقيّدة لها هنا أو من تبويب «الأجهزة المتصلة».
+            </p>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <label
+                htmlFor="default-lan-device-role"
+                style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-main)' }}
+              >
+                صلاحية الأجهزة الجديدة افتراضياً:
+              </label>
+              <select
+                id="default-lan-device-role"
+                value={defaultLanDeviceRole}
+                disabled={savingDefaultRole}
+                onChange={(e) => handleChangeDefaultLanDeviceRole(e.target.value as PairedDeviceRole)}
+                className="input-control"
+                style={{
+                  minWidth: '280px',
+                  padding: '7px 12px',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  borderRadius: '8px',
+                }}
+              >
+                {SELECTABLE_PAIRED_DEVICE_ROLES.map((r) => {
+                  const meta = getPairedDeviceRoleMeta(r);
+                  return (
+                    <option key={r} value={r}>
+                      {meta.labelAr}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div style={{ fontSize: '11.5px', color: 'var(--text-dim)', marginTop: '10px', lineHeight: '1.6' }}>
+              {getPairedDeviceRoleMeta(defaultLanDeviceRole).descriptionAr}
+            </div>
+          </div>
+
           {/* Desktop & External Portal Settings */}
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '18px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--accent-emerald)', fontWeight: 800, fontSize: '15px', marginBottom: '12px' }}>
@@ -1104,7 +1247,7 @@ export default function NetworkSettingsPanel({
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
                       <div style={{ textAlign: 'center' }}>
                         <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', display: 'block' }}>كود الاقتران المطلوب</span>
                         <span style={{ fontFamily: 'monospace', fontSize: '20px', fontWeight: 900, color: 'var(--accent-cyan)', letterSpacing: '2px' }}>
@@ -1112,10 +1255,48 @@ export default function NetworkSettingsPanel({
                         </span>
                       </div>
 
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        <label
+                          htmlFor={`pair-role-${req.requestId}`}
+                          style={{ fontSize: '10.5px', color: 'var(--text-muted)', fontWeight: 700 }}
+                        >
+                          صلاحية الجهاز
+                        </label>
+                        <select
+                          id={`pair-role-${req.requestId}`}
+                          value={pendingRoleChoices[req.requestId] || defaultLanDeviceRole}
+                          onChange={(e) =>
+                            setPendingRoleChoices((prev) => ({
+                              ...prev,
+                              [req.requestId]: e.target.value as PairedDeviceRole,
+                            }))
+                          }
+                          className="input-control"
+                          style={{
+                            padding: '5px 10px',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            borderRadius: '6px',
+                            minWidth: '185px',
+                          }}
+                        >
+                          {SELECTABLE_PAIRED_DEVICE_ROLES.map((r) => (
+                            <option key={r} value={r}>
+                              {getPairedDeviceRoleMeta(r).labelAr}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
                       <div style={{ display: 'flex', gap: '6px' }}>
                         <button
                           type="button"
-                          onClick={() => handleApprovePairing(req.requestId, 'OPERATOR')}
+                          onClick={() =>
+                            handleApprovePairing(
+                              req.requestId,
+                              pendingRoleChoices[req.requestId] || defaultLanDeviceRole
+                            )
+                          }
                           style={{
                             background: '#10b981',
                             color: '#fff',
@@ -1316,16 +1497,54 @@ export default function NetworkSettingsPanel({
                           )}
                         </div>
 
-                        <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '3px', display: 'flex', gap: '12px' }}>
+                        <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '3px', display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
                           <span>الآي بي: <span style={{ fontFamily: 'monospace' }}>{dev.ip}</span></span>
                           <span>المنصة: {dev.platform}</span>
-                          <span>الصلاحية: {dev.role}</span>
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              padding: '1px 8px',
+                              borderRadius: '999px',
+                              background: getPairedDeviceRoleMeta(dev.role).badgeBg,
+                              color: getPairedDeviceRoleMeta(dev.role).badgeColor,
+                              border: `1px solid ${getPairedDeviceRoleMeta(dev.role).badgeBorder}`,
+                            }}
+                          >
+                            {getPairedDeviceRoleMeta(dev.role).shortLabelAr}
+                          </span>
                           {dev.latencyMs && <span>الاستجابة: {dev.latencyMs}ms</span>}
                         </div>
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', gap: '8px' }}>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <select
+                        aria-label={`صلاحية الجهاز ${dev.name}`}
+                        value={normalizePairedDeviceRole(dev.role, 'OPERATOR')}
+                        disabled={updatingDeviceRoleId === dev.id}
+                        onChange={(e) =>
+                          handleChangeDeviceRole(dev.id, dev.name, e.target.value as PairedDeviceRole)
+                        }
+                        className="input-control"
+                        style={{
+                          padding: '5px 10px',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          borderRadius: '6px',
+                          minWidth: '175px',
+                        }}
+                      >
+                        {dev.role === 'OPERATOR' && (
+                          <option value="OPERATOR">{getPairedDeviceRoleMeta('OPERATOR').labelAr}</option>
+                        )}
+                        {SELECTABLE_PAIRED_DEVICE_ROLES.map((r) => (
+                          <option key={r} value={r}>
+                            {getPairedDeviceRoleMeta(r).labelAr}
+                          </option>
+                        ))}
+                      </select>
+
                       <button
                         type="button"
                         onClick={() => handleToggleBlock(dev.id, dev.isBlocked)}

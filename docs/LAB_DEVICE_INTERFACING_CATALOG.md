@@ -19,6 +19,7 @@
 4. [أجهزة الهرمونات والمناعة (Immunology & CLIA Analyzers)](#4-أجهزة-الهرمونات-والمناعة)
    - [روش: Roche Cobas e411 / Elecsys (ASTM TCP/Serial)](#41-roche-cobas-e411-immunology)
    - [سنيب: Snibe Maglumi 600 / 800 / 1000 / 2000 (CLIA HL7)](#42-snibe-maglumi-series)
+   - [سنيب: Snibe MAGLUMI X3 (Hormones & CLIA — HL7 v2.5 / ASTM)](#43-snibe-maglumi-x3-hormones--clia)
 5. [أجهزة الشوارد وأملاح الدم (Electrolytes / ISE Analyzers)](#5-أجهزة-الشوارد-وأملاح-الدم-ise)
    - [Biolyte 2000 / Cornley / GE300 (Serial RS-232)](#51-biolyte-2000--cornley-electrolytes)
 6. [أجهزة فحص البول وتخثر الدم (Urinalysis & Coagulation)](#6-أجهزة-فحص-البول-وتخثر-الدم)
@@ -293,6 +294,26 @@ flowchart TD
 3. اختر نوع الربط `TCP/IP` والبروتوكول `HL7 Protocol`.
 4. اكتب `Host IP` سيرفر المختبر والمنفذ `5000`.
 5. فعّل خيار `Auto send test results to LIS upon completion`.
+
+---
+
+### 4.3 Snibe MAGLUMI X3 (Hormones & CLIA)
+
+> [!IMPORTANT]
+> جهاز `Snibe MAGLUMI X3` مدمج مباشرة داخل `Labryo LIMS` بقالب جاهز (`snibe_maglumi_x3`) على المنفذ الموحّد **`5000`** (`TCP Server`) مع دعم كامل لبروتوكول **`HL7 v2.5` (`OUL^R22` / مقطع `SPM` / رد `ACK^R22`)** وكذلك **`ASTM E1381/E1394`**.
+
+#### مواصفات الربط:
+- **نوع الكابل:** كابل شبكة `LAN Cat6 / RJ-45` بين حاسوب جهاز `MAGLUMI X3` وسويتش/راوتر المختبر.
+- **البروتوكول:** `HL7 v2.5 (OUL^R22)` أو `ASTM E1394` (على نفس المنفذ `5000`).
+- **منفذ الاستماع في Labryo:** `5000`.
+- **عزل السلامة السريرية:** يتم تلقائياً عزل أكواد `TP` (الزهري)، `TG` (`Thyroglobulin`)، و`CT` (`Calcitonin`) عن فحوصات الكيمياء والتخثر، كما تُتجاهل رسائل ضبط الجودة (`SPM-11 = Q/C`) دون تلويث صندوق النتائج.
+
+#### خطوات الضبط في برنامج Snibe MAGLUMI X3:
+1. ثبّت عنوان `IP` ثابت لحاسوب جهاز `MAGLUMI X3` وأدخله في حقل «عنوان IP الجهاز الطبي» في شاشة `/devices` داخل `Labryo`.
+2. من برنامج `MAGLUMI X3` افتح: `Settings` ➔ `LIS Setting` (أو `Online Settings`).
+3. اختر نوع الربط `TCP/IP` وبروتوكول `HL7 v2.5` (أو `ASTM E1394` مع تفعيل `Checksum` عند الحاجة).
+4. أدخل عنوان `IP` سيرفر `Labryo` والمنفذ **`5000`** مع ترميز `UTF-8`.
+5. فعّل خيار الإرسال التلقائي للنتائج (`Automatic Upload of Results / Auto Send`) وعطّل الاستعلام ثنائي الاتجاه (`Auto Query`) إذا لم يكن مستخدماً، ثم احفظ وتأكد من تحوّل مؤشر `LIS` أسفل الشاشة إلى الأخضر.
 
 ---
 

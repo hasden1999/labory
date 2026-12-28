@@ -7,6 +7,7 @@ import {
   flushIntakeBeforeNavigation,
   hasPendingIntakeChanges,
 } from '../../widgets/unified-workspace/lib/intakeAutoSave';
+import { formatUserFriendlyReleaseNotes } from '../../lib/releaseNotesFormatter';
 
 interface UpdaterState {
   status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error';
@@ -64,6 +65,7 @@ export default function UpdateNotificationBanner() {
   if (!updaterState || dismissed) return null;
 
   const { status, latestVersion, releaseNotes, progress, isCritical } = updaterState;
+  const formattedReleaseNotes = formatUserFriendlyReleaseNotes(releaseNotes);
 
   interface ExtendedUpdaterState extends UpdaterState {
     loopDetected?: boolean;
@@ -409,8 +411,34 @@ export default function UpdateNotificationBanner() {
             </div>
 
             {/* Content Body */}
-            <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1, color: 'var(--text-main, #e2e8f0)', fontSize: '13px', lineHeight: 1.7, whiteSpace: 'pre-line' }}>
-              {releaseNotes}
+            <div style={{ padding: '18px 24px', overflowY: 'auto', flex: 1, color: 'var(--text-main, #e2e8f0)', fontSize: '13.5px', lineHeight: 1.75 }}>
+              {formattedReleaseNotes.intro && (
+                <p style={{ margin: '0 0 12px 0', fontWeight: 700, color: 'var(--text-main, #f8fafc)' }}>
+                  {formattedReleaseNotes.intro}
+                </p>
+              )}
+              <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {formattedReleaseNotes.items.map((item, idx) => (
+                  <li
+                    key={idx}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      background: 'rgba(148, 163, 184, 0.08)',
+                      border: '1px solid rgba(148, 163, 184, 0.14)',
+                    }}
+                  >
+                    <CheckCircle2
+                      size={16}
+                      style={{ color: '#06b6d4', flexShrink: 0, marginTop: '4px' }}
+                    />
+                    <span style={{ fontWeight: 600 }}>{item}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
 
             {/* Footer */}

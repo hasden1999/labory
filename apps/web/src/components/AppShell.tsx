@@ -9,6 +9,7 @@ import UpdateNotificationBanner from './common/UpdateNotificationBanner';
 import ReceptionSidebar from '../widgets/unified-workspace/ui/ReceptionSidebar';
 import { fetchCurrentAuthSession } from '../lib/adminAuth';
 import { canRoleAccessRoute, getStaffRoleMeta, normalizeRoleClient } from '../lib/staffRoles';
+import { canPairedDeviceRoleAccessRoute, getPairedDeviceRoleMeta } from '../lib/lanDeviceRoles';
 
 const LanNotificationsHub = dynamic(
   () => import('../features/lan-notifications').then((m) => m.LanNotificationsHub),
@@ -63,6 +64,24 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             setRouteAccessBlocked({
               roleLabelAr: meta.labelAr,
               homePath: meta.defaultHomePath || '/',
+            });
+            return;
+          }
+        } else if (
+          res.authMode === 'SINGLE_USER' &&
+          res.authenticated &&
+          res.user?.deviceRole &&
+          res.user.role !== 'OWNER'
+        ) {
+          const currentPath = pathname || '/';
+          if (!canPairedDeviceRoleAccessRoute(res.user.deviceRole, currentPath)) {
+            const devMeta = getPairedDeviceRoleMeta(res.user.deviceRole);
+            const fallbackHome = devMeta.mappedStaffRole
+              ? getStaffRoleMeta(devMeta.mappedStaffRole).defaultHomePath || '/'
+              : '/';
+            setRouteAccessBlocked({
+              roleLabelAr: devMeta.labelAr,
+              homePath: fallbackHome,
             });
             return;
           }

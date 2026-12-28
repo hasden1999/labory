@@ -7,6 +7,11 @@ import {
   autoPairLanDevice,
   PairingQueueFullError,
 } from '@/lib/networkDeviceManager';
+import {
+  DEFAULT_PAIRED_DEVICE_ROLE,
+  normalizePairedDeviceRole,
+} from '@/lib/lanDeviceRoles';
+import { getSettingsSql } from '@/lib/repos';
 import { getVerifiedClientIpSync } from '@/lib/trustedPeerIpNode';
 import { safeApiErrorResponse } from '@/lib/safeApiError';
 
@@ -34,7 +39,17 @@ export async function POST(req: NextRequest) {
           { status: 403 }
         );
       }
-      const result = autoPairLanDevice(name || 'جهاز شبكة محلي', platform || 'other', clientIp);
+      const settings = await getSettingsSql().catch(() => null);
+      const defaultRole = normalizePairedDeviceRole(
+        settings?.defaultLanDeviceRole,
+        DEFAULT_PAIRED_DEVICE_ROLE
+      );
+      const result = autoPairLanDevice(
+        name || 'جهاز شبكة محلي',
+        platform || 'other',
+        clientIp,
+        defaultRole
+      );
       if (result.blocked || !result.device) {
         return NextResponse.json(
           { success: false, status: 'BLOCKED', error: 'تم حظر هذا الجهاز من قِبل مدير المختبر' },

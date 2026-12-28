@@ -471,6 +471,12 @@ async function runTests() {
 
     // 2.9 Phlebotomy Queue > 80 samples (AUD-77): waiting patients never dropped!
     // Create 5 older PENDING_DRAW samples, then 85 newer COLLECTED samples (total > 80 limit!)
+    // Anchor all timestamps strictly inside local "today" so this test never flakes during 00:00-01:00.
+    const todayStart = new Date(nowMs);
+    todayStart.setHours(0, 0, 0, 0);
+    const todayStartMs = todayStart.getTime();
+    const waitBaseMs = Math.max(todayStartMs + 1_000, nowMs - 3_600_000);
+    const doneBaseMs = Math.max(waitBaseMs + 10_000, nowMs - 60_000);
     const waitingSampleIds: string[] = [];
     for (let i = 0; i < 5; i++) {
       const s = await prisma.sample.create({
@@ -482,7 +488,7 @@ async function runTests() {
           priceTotal: 10000,
           paidAmount: 10000,
           remainingAmount: 0,
-          createdAt: new Date(nowMs - (3600_000 - i * 1000)),
+          createdAt: new Date(waitBaseMs + i * 1000),
           isDeleted: false,
           tubes: {
             create: [
@@ -512,7 +518,7 @@ async function runTests() {
           priceTotal: 10000,
           paidAmount: 10000,
           remainingAmount: 0,
-          createdAt: new Date(nowMs - (60_000 - i * 100)),
+          createdAt: new Date(doneBaseMs + i * 100),
           isDeleted: false,
           tubes: {
             create: [

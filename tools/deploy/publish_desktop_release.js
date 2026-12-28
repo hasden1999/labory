@@ -797,10 +797,42 @@ function getChangelogNotes(version) {
   const changelogPath = path.join(rootDir, 'CHANGELOG.md');
   if (!fs.existsSync(changelogPath)) return '';
   const content = fs.readFileSync(changelogPath, 'utf8');
-  const escapedVersion = String(version).replace(/\./g, '\\.');
+  const escapedVersion = String(version).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const regex = new RegExp(`##\\s*\\[v?${escapedVersion}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n##\\s*\\[|$)`);
   const match = content.match(regex);
   return match ? match[1].trim() : '';
+}
+
+function getUserFriendlyReleaseNotes(version) {
+  const section = getChangelogNotes(version);
+  if (!section) return '';
+
+  // 1. Prefer explicit plain-Arabic user summary block when authored in CHANGELOG.md
+  const markerMatch = section.match(/<!--\s*user-notes:start\s*-->([\s\S]*?)<!--\s*user-notes:end\s*-->/i);
+  if (markerMatch && markerMatch[1] && markerMatch[1].trim()) {
+    return markerMatch[1].trim();
+  }
+
+  // 2. Fallback: extract clean `###` titles without dates/file paths
+  const headings = section
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => /^###\s+/.test(l))
+    .map((l) =>
+      l
+        .replace(/^###\s+/, '')
+        .replace(/\s*[—–-]\s*20\d{2}-\d{2}-\d{2}\s*$/, '')
+        .replace(/\([^)]*(?:apps\/|packages\/|tests\/|tools\/|\.tsx?|\.jsx?|\.mjs)[^)]*\)/gi, '')
+        .replace(/[*_`]+/g, '')
+        .trim()
+    )
+    .filter(Boolean);
+
+  if (headings.length > 0) {
+    return headings.slice(0, 8).map((h) => `- ${h}`).join('\n');
+  }
+
+  return '';
 }
 
 function readPeProductVersion(exePath) {
@@ -1384,7 +1416,7 @@ async function runCli() {
   const manifest = buildDualChannelManifest({
     productName: desktopPkg.build?.productName || 'Labryo LIMS',
     releaseNotes:
-      getChangelogNotes(releaseVersion) ||
+      getUserFriendlyReleaseNotes(releaseVersion) ||
       `تحديث Labryo LIMS ${releaseTag}: تحسينات السرعة والاستقرار والأمان.`,
     mandatory: false,
     mode: parsedArgs.mode,
@@ -1545,18 +1577,11 @@ async function runCli() {
   }
 
   const changelogSection = getChangelogNotes(releaseVersion);
+  const userFriendlyNotes = getUserFriendlyReleaseNotes(releaseVersion);
   const firstLineMatch = changelogSection ? changelogSection.match(/-\s+\*\*([^*]+)\*\*/) : null;
   const subtitle = firstLineMatch ? firstLineMatch[1].trim() : 'تحديث شامل ومستقر لنظام المختبرات الطبية';
   const releaseTitle = `Labryo Clinical LIMS ${releaseTag} - ${subtitle}`;
-  const activeSha = parsedArgs.legacyOnly && legacyResult ? legacyResult.channel.sha256 : manifest.sha256;
-  const releaseBody = `## تحديث نظام المختبرات الطبية (${releaseTag})
-
-${changelogSection || 'تحديث شامل لنظام إدارة المختبرات الطبية.'}
-
----
-- بصمة التحقق الرقمية (SHA-256): \`${activeSha}\`
-- قناة الأجهزة القديمة (Universal LTS): \`v${manifest.legacy.version}\` (\`${manifest.legacy.sha256}\`)
-`;
+  const releaseBody = userFriendlyNotes || 'تحسينات عامة على سرعة وأداء واستقرار البرنامج.';
 
   if (!release) {
     console.log(`2. إنشاء الإصدار الجديد ${releaseTag} على GitHub (${parsedArgs.isBetaChannel ? 'Pre-release / Pilot Beta' : 'Stable'})...`);
@@ -1722,4 +1747,5 @@ module.exports = {
   detectDesktopShellChangedSinceTag,
   buildDualChannelManifest,
   collectUploadPlan,
+  getUserFriendlyReleaseNotes,
 };

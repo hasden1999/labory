@@ -95,12 +95,14 @@ function UnifiedFinancialsView({
   const [authResolved, setAuthResolved] = useState(false);
   const [authMode, setAuthMode] = useState<'SINGLE_USER' | 'MULTI_USER'>('SINGLE_USER');
   const [staffRole, setStaffRole] = useState<StaffRole>('OWNER');
+  const [isRestrictedLanDevice, setIsRestrictedLanDevice] = useState(false);
 
-  const canViewOwnerFinancials = authMode !== 'MULTI_USER' || staffRole === 'OWNER';
+  const enforceRoleScope = authMode === 'MULTI_USER' || isRestrictedLanDevice;
+  const canViewOwnerFinancials = !enforceRoleScope || staffRole === 'OWNER';
   const canViewDoctorCommissions =
-    authMode !== 'MULTI_USER' || staffRole === 'OWNER' || staffRole === 'ACCOUNTANT';
+    !enforceRoleScope || staffRole === 'OWNER' || staffRole === 'ACCOUNTANT';
   const canAddDoctor =
-    authMode !== 'MULTI_USER' ||
+    !enforceRoleScope ||
     staffRole === 'OWNER' ||
     staffRole === 'PATHOLOGIST' ||
     staffRole === 'RECEPTION';
@@ -124,10 +126,15 @@ function UnifiedFinancialsView({
         if (!active) return;
         const nextMode = res.authMode;
         const nextRole: StaffRole = res.user?.role ? normalizeRoleClient(res.user.role) : 'OWNER';
+        const nextRestrictedDevice =
+          nextMode === 'SINGLE_USER' &&
+          Boolean(res.user?.deviceRole) &&
+          res.user?.role !== 'OWNER';
         setAuthMode(nextMode);
         setStaffRole(nextRole);
+        setIsRestrictedLanDevice(nextRestrictedDevice);
         setAuthResolved(true);
-        const nextIsOwner = nextMode !== 'MULTI_USER' || nextRole === 'OWNER';
+        const nextIsOwner = (nextMode !== 'MULTI_USER' && !nextRestrictedDevice) || nextRole === 'OWNER';
         if (_financialsViewSnapshot && _financialsViewSnapshot.ownerScope !== nextIsOwner) {
           _financialsViewSnapshot = null;
         }
@@ -679,7 +686,6 @@ function UnifiedFinancialsView({
         void printSamplePosReceipt({
           sampleId: paidSampleId,
           labProfile,
-          silent: true,
         }).then((res) => {
           if (!res.success && res.error) {
             toast.warning(res.error, 'الفاتورة الحرارية');

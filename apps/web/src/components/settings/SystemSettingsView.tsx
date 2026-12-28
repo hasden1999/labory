@@ -496,8 +496,13 @@ export default function SystemSettingsView({ initialTab = 'NETWORK' }: SystemSet
     { id: 'STAFF_LICENSE', label: 'الكادر والصلاحيات والترخيص', icon: Users },
   ];
 
+  const isRestrictedLanDevice =
+    sessionAuthMode === 'SINGLE_USER' &&
+    Boolean(currentUser?.deviceRole) &&
+    currentUser?.role !== 'OWNER';
   const isOwnerAllowed =
-    sessionAuthMode !== 'MULTI_USER' || currentUser?.role === 'OWNER';
+    (sessionAuthMode !== 'MULTI_USER' && !isRestrictedLanDevice) ||
+    currentUser?.role === 'OWNER';
 
   if (authChecked && !isOwnerAllowed) {
     return (

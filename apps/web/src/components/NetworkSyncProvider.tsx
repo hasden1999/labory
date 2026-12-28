@@ -4,6 +4,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { usePathname } from 'next/navigation';
 import { WifiOff, RefreshCw, AlertTriangle } from 'lucide-react';
 import { invalidateApiCache } from '../lib/api';
+import { notifyAuthStateChanged } from '../lib/adminAuth';
 import { catalogCache } from '../lib/catalogCache';
 import {
   checkDesktopShellCompatibility,
@@ -328,6 +329,11 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
                 window.dispatchEvent(new CustomEvent('labryo:whatsapp-status', { detail: parsed.data }));
               } else if (sysRecordId === 'whatsapp_outbox' && parsed.data) {
                 window.dispatchEvent(new CustomEvent('labryo:whatsapp-outbox', { detail: parsed.data }));
+              } else if (
+                parsed.action === 'DEVICE_UPDATE' &&
+                parsed.data?.actionType === 'ROLE_UPDATED'
+              ) {
+                notifyAuthStateChanged();
               }
             }
             window.dispatchEvent(new CustomEvent(`labryo:${evtType}`, { detail: parsed }));

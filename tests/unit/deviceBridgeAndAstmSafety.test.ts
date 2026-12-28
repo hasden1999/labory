@@ -266,6 +266,118 @@ describe('1. Multi-Patient ASTM & HL7 Clinical Safety (deviceEngine.ts)', () => 
     assert.ok(DEVICE_PRESETS.find((p) => p.id === 'roche_cobas_c111'), 'roche_cobas_c111 preset must remain intact');
     assert.ok(DEVICE_PRESETS.find((p) => p.id === 'sysmex_xp300'), 'sysmex_xp300 preset must remain intact');
   });
+
+  it('registers Snibe MAGLUMI X3 hormone preset and parses HL7 v2.5 OUL^R22 (SPM + ACK^R22) and ASTM E1394 cleanly', async () => {
+    // 1. Verify snibe_maglumi_x3 preset & catalog integrity without disturbing legacy snibe_maglumi
+    const x3 = DEVICE_PRESETS.find((p) => p.id === 'snibe_maglumi_x3');
+    assert.ok(x3, 'snibe_maglumi_x3 preset must be registered');
+    assert.strictEqual(x3.brand, 'Snibe');
+    assert.strictEqual(x3.category, 'IMMUNOLOGY');
+    assert.strictEqual(x3.connectionType, 'TCP_IP');
+    assert.strictEqual(x3.protocol, 'HL7_V2');
+    assert.strictEqual(x3.defaultPort, 5000);
+    assert.ok(x3.setupSteps && x3.setupSteps.length >= 4, 'Snibe MAGLUMI X3 must include Arabic setup steps');
+    assert.ok(x3.defaultMappings.length >= 100, 'Snibe MAGLUMI X3 must include comprehensive hormone/CLIA mappings');
+    assert.ok(DEVICE_PRESETS.find((p) => p.id === 'snibe_maglumi'), 'legacy snibe_maglumi preset must remain intact');
+
+    // No duplicate deviceTestCode entries & every target catalog code exists in INITIAL_TESTS_CATALOG
+    const seenDevCodes = new Set<string>();
+    const dupDevCodes: string[] = [];
+    const catalogCodes = new Set(
+      INITIAL_TESTS_CATALOG.map((t: any) => String(t.code || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const missingCatalogCodes: string[] = [];
+    for (const m of x3.defaultMappings) {
+      const devUpper = m.deviceTestCode.trim().toUpperCase();
+      if (seenDevCodes.has(devUpper)) dupDevCodes.push(devUpper);
+      seenDevCodes.add(devUpper);
+      const targetUpper = m.testCatalogCode.trim().toUpperCase();
+      if (!catalogCodes.has(targetUpper)) missingCatalogCodes.push(`${devUpper}->${targetUpper}`);
+    }
+    assert.deepStrictEqual(dupDevCodes, [], 'snibe_maglumi_x3 must have zero duplicate deviceTestCode entries');
+    assert.deepStrictEqual(missingCatalogCodes, [], 'All snibe_maglumi_x3 mappings must exist in INITIAL_TESTS_CATALOG');
+    assert.strictEqual(x3.defaultMappings.find((m) => m.deviceTestCode === 'TP')?.testCatalogCode, 'SYPH-EIA');
+    assert.strictEqual(x3.defaultMappings.find((m) => m.deviceTestCode === 'TG')?.testCatalogCode, 'TGL');
+    assert.strictEqual(x3.defaultMappings.find((m) => m.deviceTestCode === 'CT')?.testCatalogCode, 'CALCITONIN');
+
+    // 2. Real Snibe MAGLUMI X3 HL7 v2.5 OUL^R22 wire format (no PID, sample ID in SPM-2, empty OBR-2/3, empty OBX-2)
+    const maglumiX3Hl7 = [
+      'MSH|^~\\&|MAGLUMI X3||Lis||20261228140933||OUL^R22|4|P|2.5|||NE|NE||UTF-8',
+      'SPM|1|1042-1^^^A006^2||0|||||||P||||||||',
+      'ORC|NW||||||0||20261228140350|||',
+      'OBR|1|||FT4',
+      'OBX|1||FT4||1.34|ng/dL|0.89 - 1.76|N|||F|||20261228140702||||Module1^MAGLUMI',
+      'OBR|2|||TSH',
+      'OBX|1||TSH||2.45|uIU/mL|0.30 - 4.50|N|||F|||20261228140812||||Module1^MAGLUMI',
+      'SPM|2|1043^^^A006^3||0|||||||P||||||||',
+      'ORC|NW||||||0||20261228140355|||',
+      'OBR|1|||25-OH VD',
+      'OBX|1||25-OH VD||18.2|ng/mL|30 - 100|L|||F|||20261228140900||||Module1^MAGLUMI',
+    ].join('\r');
+
+    const parsedX3 = parseHl7V2Messages(maglumiX3Hl7);
+    assert.strictEqual(parsedX3.length, 2, 'Multi-specimen OUL^R22 must split cleanly per SPM block');
+    assert.strictEqual(parsedX3[0].sampleBarcode, '1042-1');
+    assert.strictEqual(parsedX3[0].sampleNumber, 1042);
+    assert.strictEqual(parsedX3[0].isControlOrCalibration, undefined);
+    assert.deepStrictEqual(
+      parsedX3[0].items.map((i) => `${i.testCode}=${i.value}`),
+      ['FT4=1.34', 'TSH=2.45']
+    );
+    assert.strictEqual(parsedX3[1].sampleBarcode, '1043');
+    assert.strictEqual(parsedX3[1].sampleNumber, 1043);
+    assert.deepStrictEqual(
+      parsedX3[1].items.map((i) => `${i.testCode}=${i.value}`),
+      ['25-OH VD=18.2']
+    );
+
+    // 3. Snibe MAGLUMI X3 HL7 v2.5 QC specimen (SPM-11 = Q) must be flagged as control/calibration
+    const maglumiX3QcHl7 = [
+      'MSH|^~\\&|MAGLUMI X3||Lis||20261228141000||OUL^R22|5|P|2.5|||NE|NE||UTF-8',
+      'SPM|1|QC-LEVEL1^^^A001^1||0|||||||Q||||||||',
+      'OBR|1|||TSH',
+      'OBX|1||TSH||5.12|uIU/mL|4.5 - 5.8|N|||F',
+    ].join('\r');
+    const parsedQc = parseHl7V2Messages(maglumiX3QcHl7);
+    assert.strictEqual(parsedQc[0].isControlOrCalibration, true, 'SPM-11=Q must mark message as QC/Calibration');
+
+    // 4. Snibe MAGLUMI X3 ASTM E1394 wire format
+    const maglumiX3Astm = [
+      'H|\\^&|||MAGLUMI X3|||||LIS|P|E1394-97|20261228120000',
+      'P|1||123456||Noor^Ali||19920101|F',
+      'O|1|1042-1^1||^^^TSH|R|20261228100000',
+      'R|1|^^^TSH|1.85|uIU/mL|0.35-4.94|N||F',
+      'R|2|^^^AMH|3.40|ng/mL|1.0-6.8|N||F',
+      'L|1|N',
+    ].join('\r\n');
+    const parsedAstmX3 = parseAstm1394Messages(maglumiX3Astm);
+    assert.strictEqual(parsedAstmX3.length, 1);
+    assert.strictEqual(parsedAstmX3[0].sampleBarcode, '1042-1');
+    assert.strictEqual(parsedAstmX3[0].sampleNumber, 1042);
+    assert.deepStrictEqual(
+      parsedAstmX3[0].items.map((i) => `${i.testCode}=${i.value}`),
+      ['TSH=1.85', 'AMH=3.40']
+    );
+
+    // 5. DeviceBridgeService must return ACK^R22 for OUL^R22 (preserving ACK^R01 for ORU^R01) and route MAGLUMI X3 cleanly
+    const bridge = new DeviceBridgeService();
+    const ackR22 = bridge.buildHl7Ack(maglumiX3Hl7, 'AA');
+    assert.ok(ackR22.includes('||ACK^R22|4|P|2.5|'), `Expected ACK^R22 for OUL^R22, got: ${ackR22}`);
+    assert.ok(ackR22.includes('MSA|AA|4|'));
+
+    const ackR01 = bridge.buildHl7Ack(
+      'MSH|^~\\&|BC-30s|Mindray|LIS|LAB|20261228120000||ORU^R01|99|P|2.3.1',
+      'AA'
+    );
+    assert.ok(ackR01.includes('||ACK^R01|99|P|2.3.1|'), 'ORU^R01 must continue returning ACK^R01');
+
+    bridge.cachedWebDevices = [
+      { id: 'dev-mag-800', name: 'Snibe Maglumi 800', brand: 'Snibe', model: 'Maglumi 600 / 800', ipAddress: '192.168.1.60', connectionType: 'TCP_IP', protocol: 'HL7_V2', active: true },
+      { id: 'dev-mag-x3', name: 'Snibe MAGLUMI X3 (Hormones & CLIA)', brand: 'Snibe', model: 'MAGLUMI X3 (Hormones & CLIA)', ipAddress: '192.168.1.60', connectionType: 'TCP_IP', protocol: 'HL7_V2', active: true },
+    ];
+    const resolvedX3 = await bridge.resolveInboundDevice(maglumiX3Hl7, 'HL7_V2', { remoteAddress: '192.168.1.60' });
+    assert.strictEqual(resolvedX3?.id, 'dev-mag-x3', 'MAGLUMI X3 sender hint must resolve to the MAGLUMI X3 device');
+  });
 });
 
 describe('2. Device Bridge ETB Continuation, DoS Caps, Polling & Local Disk Spool', () => {

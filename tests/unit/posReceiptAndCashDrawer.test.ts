@@ -75,7 +75,9 @@ async function run() {
   const { prisma, initDbWAL, shutdownDbCleanly } = await import('../../apps/web/src/lib/prisma');
   const {
     DEFAULT_POS_RECEIPT_CONFIG,
+    POS_RECEIPT_QUICK_PRESETS,
     getDefaultPrintableWidthMm,
+    getDefaultSidePaddingMm,
     readPosReceiptConfig,
     sanitizePosReceiptSettingsInPlace,
     applyPosReceiptQueryOverrides,
@@ -114,25 +116,48 @@ async function run() {
       assert.deepEqual(defCfg, DEFAULT_POS_RECEIPT_CONFIG, 'Empty input must resolve to exact defaults');
       assert.equal(getDefaultPrintableWidthMm('80mm'), 72);
       assert.equal(getDefaultPrintableWidthMm('58mm'), 48);
+      assert.equal(getDefaultSidePaddingMm('80mm'), 1.5);
+      assert.equal(getDefaultSidePaddingMm('58mm'), 1);
+      assert.equal(POS_RECEIPT_QUICK_PRESETS.length, 4, 'Must expose 4 quick presets');
 
-      // Clamping on 58mm
+      // Clamping on 58mm (including extended offset/margin/fontScale/density/codes)
       const clamped58Low = readPosReceiptConfig({
         posReceiptPaperWidth: '58mm',
         posReceiptPrintableWidthMm: 22,
+        posReceiptOffsetXMm: -40,
+        posReceiptTopMarginMm: -5,
+        posReceiptSidePaddingMm: -2,
+        posReceiptAlignment: 'invalid',
         posReceiptFontScale: 40,
+        posReceiptDensity: 'compact',
+        posReceiptBoldMode: true,
+        posReceiptBarcodeSize: 'compact',
+        posReceiptQrSize: 'small',
         posReceiptCopies: 0,
         posReceiptFeedExtraMm: -5,
+        posReceiptSilentPrint: false,
         posReceiptPriceMode: 'total_only',
+        posReceiptTitle: `  ${'T'.repeat(120)}\r\n`,
         posReceiptCashDrawerPin: 'PIN5',
         posReceiptHeaderNote: `  ${'A'.repeat(250)}\r\n`,
         posReceiptFooterText: `  ${'B'.repeat(400)}\r\n`,
       });
       assert.equal(clamped58Low.posReceiptPaperWidth, '58mm');
       assert.equal(clamped58Low.posReceiptPrintableWidthMm, 40, '58mm printable width min clamp = 40');
-      assert.equal(clamped58Low.posReceiptFontScale, 85, 'fontScale min clamp = 85');
+      assert.equal(clamped58Low.posReceiptOffsetXMm, -10, 'offsetXMm min clamp = -10');
+      assert.equal(clamped58Low.posReceiptTopMarginMm, 0, 'topMarginMm min clamp = 0');
+      assert.equal(clamped58Low.posReceiptSidePaddingMm, 0, 'sidePaddingMm min clamp = 0');
+      assert.equal(clamped58Low.posReceiptAlignment, 'LEFT', 'Invalid alignment must fall back to LEFT');
+      assert.equal(clamped58Low.posReceiptFontScale, 70, 'fontScale min clamp = 70');
+      assert.equal(clamped58Low.posReceiptDensity, 'COMPACT');
+      assert.equal(clamped58Low.posReceiptBoldMode, true);
+      assert.equal(clamped58Low.posReceiptBarcodeSize, 'COMPACT');
+      assert.equal(clamped58Low.posReceiptQrSize, 'SMALL');
       assert.equal(clamped58Low.posReceiptCopies, 1, 'copies min clamp = 1');
       assert.equal(clamped58Low.posReceiptFeedExtraMm, 0, 'feedExtraMm min clamp = 0');
+      assert.equal(clamped58Low.posReceiptSilentPrint, false);
       assert.equal(clamped58Low.posReceiptPriceMode, 'TOTAL_ONLY');
+      assert.equal(clamped58Low.posReceiptTitle.length, 80, 'receiptTitle max length = 80');
       assert.equal(clamped58Low.posReceiptCashDrawerPin, 'pin5');
       assert.equal(clamped58Low.posReceiptHeaderNote.length, 160, 'headerNote max length = 160');
       assert.equal(clamped58Low.posReceiptFooterText.length, 260, 'footerText max length = 260');
@@ -141,14 +166,28 @@ async function run() {
       const clamped58High = readPosReceiptConfig({
         posReceiptPaperWidth: 58,
         posReceiptPrintableWidthMm: 78,
+        posReceiptOffsetXMm: 42,
+        posReceiptTopMarginMm: 50,
+        posReceiptSidePaddingMm: 20,
+        posReceiptAlignment: 'center',
         posReceiptFontScale: 180,
+        posReceiptDensity: 'RELAXED',
+        posReceiptBarcodeSize: 'TALL',
+        posReceiptQrSize: 'LARGE',
         posReceiptCopies: 9,
         posReceiptFeedExtraMm: 99,
         posReceiptCashDrawerPin: 'both',
         posReceiptFooterText: '',
       });
       assert.equal(clamped58High.posReceiptPrintableWidthMm, 56, '58mm printable width max clamp = 56');
-      assert.equal(clamped58High.posReceiptFontScale, 115, 'fontScale max clamp = 115');
+      assert.equal(clamped58High.posReceiptOffsetXMm, 15, 'offsetXMm max clamp = 15');
+      assert.equal(clamped58High.posReceiptTopMarginMm, 20, 'topMarginMm max clamp = 20');
+      assert.equal(clamped58High.posReceiptSidePaddingMm, 8, 'sidePaddingMm max clamp = 8');
+      assert.equal(clamped58High.posReceiptAlignment, 'CENTER');
+      assert.equal(clamped58High.posReceiptFontScale, 140, 'fontScale max clamp = 140');
+      assert.equal(clamped58High.posReceiptDensity, 'RELAXED');
+      assert.equal(clamped58High.posReceiptBarcodeSize, 'TALL');
+      assert.equal(clamped58High.posReceiptQrSize, 'LARGE');
       assert.equal(clamped58High.posReceiptCopies, 3, 'copies max clamp = 3');
       assert.equal(clamped58High.posReceiptFeedExtraMm, 30, 'feedExtraMm max clamp = 30');
       assert.equal(clamped58High.posReceiptCashDrawerPin, 'both');
@@ -191,14 +230,27 @@ async function run() {
       const overriddenFull = applyPosReceiptQueryOverrides(
         DEFAULT_POS_RECEIPT_CONFIG,
         new URLSearchParams(
-          'width=58mm&printableWidthMm=52.4&fontScale=95&copies=2&feedExtraMm=14&priceMode=TOTAL_ONLY&showBarcode=0&showQr=0&showDoctor=0&showAgeGender=0&showCashier=0&showPaymentDetails=0&headerNote=TestHeader&footerText=TestFooter'
+          'width=58mm&printableWidthMm=52.4&offsetXMm=2.5&topMarginMm=4.5&sidePaddingMm=2&alignment=CENTER&fontScale=125&density=COMPACT&boldMode=1&barcodeSize=TALL&qrSize=SMALL&copies=2&feedExtraMm=14&priceMode=TOTAL_ONLY&receiptTitle=CustomTitle&showLabContact=0&showPatientPhone=1&showTestIndex=0&showSignatureLine=1&showBarcode=0&showQr=0&showDoctor=0&showAgeGender=0&showCashier=0&showPaymentDetails=0&headerNote=TestHeader&footerText=TestFooter'
         )
       );
       assert.equal(overriddenFull.posReceiptPrintableWidthMm, 52.4);
-      assert.equal(overriddenFull.posReceiptFontScale, 95);
+      assert.equal(overriddenFull.posReceiptOffsetXMm, 2.5);
+      assert.equal(overriddenFull.posReceiptTopMarginMm, 4.5);
+      assert.equal(overriddenFull.posReceiptSidePaddingMm, 2);
+      assert.equal(overriddenFull.posReceiptAlignment, 'CENTER');
+      assert.equal(overriddenFull.posReceiptFontScale, 125);
+      assert.equal(overriddenFull.posReceiptDensity, 'COMPACT');
+      assert.equal(overriddenFull.posReceiptBoldMode, true);
+      assert.equal(overriddenFull.posReceiptBarcodeSize, 'TALL');
+      assert.equal(overriddenFull.posReceiptQrSize, 'SMALL');
       assert.equal(overriddenFull.posReceiptCopies, 2);
       assert.equal(overriddenFull.posReceiptFeedExtraMm, 14);
       assert.equal(overriddenFull.posReceiptPriceMode, 'TOTAL_ONLY');
+      assert.equal(overriddenFull.posReceiptTitle, 'CustomTitle');
+      assert.equal(overriddenFull.posReceiptShowLabContact, false);
+      assert.equal(overriddenFull.posReceiptShowPatientPhone, true);
+      assert.equal(overriddenFull.posReceiptShowTestIndex, false);
+      assert.equal(overriddenFull.posReceiptShowSignatureLine, true);
       assert.equal(overriddenFull.posReceiptShowBarcode, false);
       assert.equal(overriddenFull.posReceiptShowQr, false);
       assert.equal(overriddenFull.posReceiptShowDoctor, false);
@@ -230,11 +282,25 @@ async function run() {
         posReceiptPrinterName: 'EPSON TM-T88V',
         posReceiptPaperWidth: '58mm',
         posReceiptPrintableWidthMm: 70, // intentionally out of 58mm range -> should clamp to 56
-        posReceiptFontScale: 130, // clamp -> 115
+        posReceiptOffsetXMm: 3.5,
+        posReceiptTopMarginMm: 5,
+        posReceiptSidePaddingMm: 2,
+        posReceiptAlignment: 'CENTER',
+        posReceiptFontScale: 160, // clamp -> 140
+        posReceiptDensity: 'COMPACT',
+        posReceiptBoldMode: true,
+        posReceiptBarcodeSize: 'TALL',
+        posReceiptQrSize: 'SMALL',
         posReceiptCopies: 5, // clamp -> 3
         posReceiptFeedExtraMm: 50, // clamp -> 30
+        posReceiptSilentPrint: false,
         posReceiptPriceMode: 'TOTAL_ONLY',
         posReceiptAutoPrintOnSave: true,
+        posReceiptTitle: 'فاتورة مختبر',
+        posReceiptShowLabContact: false,
+        posReceiptShowPatientPhone: true,
+        posReceiptShowTestIndex: false,
+        posReceiptShowSignatureLine: true,
         posReceiptShowBarcode: false,
         posReceiptShowQr: true,
         posReceiptHeaderNote: 'ملاحظة الاستقبال',
@@ -255,11 +321,25 @@ async function run() {
       assert.equal(reloaded.posReceiptPrinterName, 'EPSON TM-T88V');
       assert.equal(reloaded.posReceiptPaperWidth, '58mm');
       assert.equal(reloaded.posReceiptPrintableWidthMm, 56);
-      assert.equal(reloaded.posReceiptFontScale, 115);
+      assert.equal(reloaded.posReceiptOffsetXMm, 3.5);
+      assert.equal(reloaded.posReceiptTopMarginMm, 5);
+      assert.equal(reloaded.posReceiptSidePaddingMm, 2);
+      assert.equal(reloaded.posReceiptAlignment, 'CENTER');
+      assert.equal(reloaded.posReceiptFontScale, 140);
+      assert.equal(reloaded.posReceiptDensity, 'COMPACT');
+      assert.equal(reloaded.posReceiptBoldMode, true);
+      assert.equal(reloaded.posReceiptBarcodeSize, 'TALL');
+      assert.equal(reloaded.posReceiptQrSize, 'SMALL');
       assert.equal(reloaded.posReceiptCopies, 3);
       assert.equal(reloaded.posReceiptFeedExtraMm, 30);
+      assert.equal(reloaded.posReceiptSilentPrint, false);
       assert.equal(reloaded.posReceiptPriceMode, 'TOTAL_ONLY');
       assert.equal(reloaded.posReceiptAutoPrintOnSave, true);
+      assert.equal(reloaded.posReceiptTitle, 'فاتورة مختبر');
+      assert.equal(reloaded.posReceiptShowLabContact, false);
+      assert.equal(reloaded.posReceiptShowPatientPhone, true);
+      assert.equal(reloaded.posReceiptShowTestIndex, false);
+      assert.equal(reloaded.posReceiptShowSignatureLine, true);
       assert.equal(reloaded.posReceiptShowBarcode, false);
       assert.equal(reloaded.posReceiptShowQr, true);
       assert.equal(reloaded.posReceiptHeaderNote, 'ملاحظة الاستقبال');
@@ -340,8 +420,13 @@ async function run() {
       });
 
       assert.ok(html80.includes('id="labryo-thermal-receipt-root"'), 'Must wrap in #labryo-thermal-receipt-root');
-      assert.ok(html80.includes('size: 80mm auto;'), '80mm @page size must be set');
+      assert.ok(html80.includes('size: auto;'), 'Thermal @page must use valid Chromium CSS `size: auto;`');
+      assert.ok(!html80.includes('size: 80mm auto;'), 'Must NOT use invalid CSS `size: 80mm auto;`');
       assert.ok(html80.includes('width: 72mm;'), '80mm printableWidthMm must be 72mm');
+      assert.ok(
+        html80.includes('direction: ltr !important;') && html80.includes('margin: 0 !important;'),
+        'Print CSS must anchor receipt at left edge (x=0) so A4/wide driver fallback never prints blank paper'
+      );
       assert.ok(html80.includes('padding: 2mm 1.5mm 10mm 1.5mm;'), 'feedExtraMm padding-bottom must be applied');
       assert.ok(html80.includes('class="tests-table"'), 'DETAILED mode must render itemized tests table');
       assert.ok(html80.includes('CBC') && html80.includes('HbA1c'), 'DETAILED mode must list test names');
@@ -404,7 +489,8 @@ async function run() {
         isEmbedded: true,
         isTestPrint: true,
       });
-      assert.ok(html58.includes('size: 58mm auto;'), '58mm @page size must be set');
+      assert.ok(html58.includes('size: auto;'), '58mm @page must use valid `size: auto;`');
+      assert.ok(!html58.includes('size: 58mm auto;'), 'Must NOT use invalid CSS `size: 58mm auto;`');
       assert.ok(html58.includes('width: 48mm;'), '58mm printableWidthMm must be 48mm');
       assert.ok(html58.includes('class="total-only-row"'), 'TOTAL_ONLY mode must render single summary row');
       assert.ok(!html58.includes('class="tests-table"'), 'TOTAL_ONLY mode must not render itemized table');
@@ -416,11 +502,52 @@ async function run() {
       assert.ok(!/<svg\b/i.test(html58), 'With barcode & QR disabled, zero SVG/emblem tags should exist');
       assert.ok(!/<img\b/i.test(html58), '58mm receipt must never include <img>');
 
+      // Extended layout customization: custom title, patient phone, signature line, bold mode, offsetX, topMargin
+      const htmlCustom = renderPosThermalReceiptHtml({
+        config: {
+          ...DEFAULT_POS_RECEIPT_CONFIG,
+          posReceiptOffsetXMm: 3,
+          posReceiptTopMarginMm: 5,
+          posReceiptSidePaddingMm: 2.5,
+          posReceiptAlignment: 'LEFT',
+          posReceiptDensity: 'COMPACT',
+          posReceiptBoldMode: true,
+          posReceiptBarcodeSize: 'TALL',
+          posReceiptQrSize: 'SMALL',
+          posReceiptTitle: 'فاتورة مختبر خاصة',
+          posReceiptShowLabContact: false,
+          posReceiptShowPatientPhone: true,
+          posReceiptShowTestIndex: false,
+          posReceiptShowSignatureLine: true,
+        },
+        settings: settingsWithLogo,
+        sample: sampleStub,
+        patient: { name: 'سعد كريم', age: 40, gender: 'MALE', phone: '07801234567' },
+        tests: [{ name: 'CBC', price: 10000 }],
+        totalGross: 10000,
+        discount: 0,
+        netPayable: 10000,
+        paidAmount: 10000,
+        remainingAmount: 0,
+        cspNonce: 'nonce-custom',
+        isEmbedded: true,
+      });
+      assert.ok(htmlCustom.includes('فاتورة مختبر خاصة'), 'Custom receipt title must render');
+      assert.ok(htmlCustom.includes('07801234567'), 'Patient phone must render when posReceiptShowPatientPhone=true');
+      assert.ok(!htmlCustom.includes('البصرة - العشار'), 'Lab contact must be hidden when posReceiptShowLabContact=false');
+      assert.ok(!htmlCustom.includes('class="test-idx'), 'Test index must be hidden when posReceiptShowTestIndex=false');
+      assert.ok(htmlCustom.includes('class="signature-section"'), 'Signature section must render when posReceiptShowSignatureLine=true');
+      assert.ok(htmlCustom.includes('margin: 0 0 0 3mm !important;'), 'Positive offsetXMm must shift LEFT-aligned print block');
+      assert.ok(htmlCustom.includes('padding: 5mm 2.5mm 8mm 2.5mm !important;'), 'Custom topMarginMm & sidePaddingMm must apply');
+      assert.ok(htmlCustom.includes('height: 15.5mm !important;'), 'TALL barcode size must apply');
+      assert.ok(htmlCustom.includes('font-weight: 800;'), 'Bold mode must increase base font weight');
+
       // Strict XSS escaping across every dynamic text field
       const xssPayload = '<script>alert("xss")</script><img src=x onerror=alert(2)>';
       const htmlXss = renderPosThermalReceiptHtml({
         config: {
           ...DEFAULT_POS_RECEIPT_CONFIG,
+          posReceiptTitle: xssPayload,
           posReceiptHeaderNote: xssPayload,
           posReceiptFooterText: xssPayload,
           posReceiptShowBarcode: false,
@@ -551,13 +678,15 @@ async function run() {
       );
       assert.equal(unauthTestRes.status, 401, 'Unauthenticated GET /api/pos-receipt/test-print must return 401');
 
-      // 403 for TECHNICIAN on /api/pos-receipt/test-print (BILLING_STAFF only)
+      // 200 for TECHNICIAN on /api/pos-receipt/test-print (ALL_STAFF so paired LAN Thin Clients with legacy OPERATOR/TECHNICIAN role can preview & calibrate)
       const techTestRes = await testPrintRoute.GET(
-        new Request('http://127.0.0.1:8080/api/pos-receipt/test-print', {
+        new Request('http://127.0.0.1:8080/api/pos-receipt/test-print?preview=1', {
           headers: { host: '127.0.0.1:8080', cookie: techCookie },
         })
       );
-      assert.equal(techTestRes.status, 403, 'TECHNICIAN must receive 403 on GET /api/pos-receipt/test-print');
+      assert.equal(techTestRes.status, 200, 'TECHNICIAN must receive 200 on GET /api/pos-receipt/test-print');
+      const techTestHtml = await techTestRes.text();
+      assert.ok(techTestHtml.includes('id="labryo-thermal-receipt-root"'), 'TECHNICIAN test-print must render thermal receipt HTML');
 
       // 200 for TECHNICIAN on /api/samples/[id]/pos-receipt (ALL_STAFF)
       const techSampleRes = await samplePosReceiptRoute.GET(
@@ -584,7 +713,7 @@ async function run() {
         assert.ok((res.headers.get('content-security-policy') || '').includes("'nonce-"));
         const body = await res.text();
         assert.ok(body.includes('id="labryo-thermal-receipt-root"'));
-        assert.ok(body.includes('size: 58mm auto;'));
+        assert.ok(body.includes('size: auto;'));
         assert.ok(body.includes('class="calibration-ruler"'));
         assert.ok(!body.includes('class="print-actions-bar"'), 'embed=1 must strip preview action bar');
         assert.ok(!/<img\b/i.test(body), 'test-print must contain zero <img>');
@@ -691,12 +820,19 @@ async function run() {
           maxHeightMm: 2000,
         });
         assert.equal(pos80.viewportSize.width, Math.round((80 / 25.4) * 96));
-        assert.equal(pos80.electronPrintOpts.copies, 2);
+        assert.equal(pos80.thermalCopies, 2);
+        assert.equal(pos80.electronPrintOpts.copies, undefined, 'Copies are handled via reliable sequential loop rather than driver copies flag');
         assert.equal(pos80.electronPrintOpts.deviceName, 'EPSON TM-T88V');
-        assert.equal(pos80.electronPrintOpts.scaleFactor, 100);
+        assert.equal(pos80.electronPrintOpts.scaleFactor, undefined, 'Must NOT pass scaleFactor to Windows thermal print');
         assert.equal(pos80.electronPrintOpts.landscape, false);
-        assert.deepEqual(pos80.electronPrintOpts.margins, { marginType: 'none' });
-        assert.equal(pos80.electronPrintOpts.pageSize, undefined, 'pageSize is deferred to dynamic height measurement');
+        assert.deepEqual(pos80.electronPrintOpts.margins, {
+          marginType: 'custom',
+          top: 0,
+          bottom: 0,
+          left: 0,
+          right: 0,
+        });
+        assert.equal(pos80.electronPrintOpts.pageSize, undefined, 'pageSize is deferred to dynamic height measurement / driver default');
 
         // Thermal POS test-print 58mm + copies clamping
         const pos58 = mainExports.buildElectronPrintOptions(
@@ -707,7 +843,7 @@ async function run() {
         assert.equal(pos58.silent, false);
         assert.equal(pos58.autoMeasureThermalHeight.widthMm, 58);
         assert.equal(pos58.viewportSize.width, Math.round((58 / 25.4) * 96));
-        assert.equal(pos58.electronPrintOpts.copies, 3, 'copies must clamp to max 3');
+        assert.equal(pos58.thermalCopies, 3, 'copies must clamp to max 3');
 
         // Explicit isThermalReceipt flag + thermalWidthMm override + copies low clamp
         const posFlag = mainExports.buildElectronPrintOptions(
@@ -716,7 +852,7 @@ async function run() {
         );
         assert.equal(posFlag.isThermalReceipt, true);
         assert.equal(posFlag.autoMeasureThermalHeight.widthMm, 58);
-        assert.equal(posFlag.electronPrintOpts.copies, 1, 'copies must clamp to min 1');
+        assert.equal(posFlag.thermalCopies, 1, 'copies must clamp to min 1');
 
         // STRICT NON-REGRESSION: A4 / A5 clinical reports, /receipt, /barcode
         assert.equal(
@@ -805,10 +941,13 @@ async function run() {
         path.join(DESKTOP_DIR, 'services', 'electronPdfRenderer.js')
       );
 
-      let measuredPxToReturn = 450;
+      let measuredPxToReturn: any = 450;
       let throwOnLoad = false;
+      let failFirstPrintAttempt = false;
+      let printAttemptCounter = 0;
       const contentSizeHistory: Array<[number, number]> = [];
       const printCalls: any[] = [];
+      const loadCalls: Array<{ url: string; opts?: any }> = [];
 
       class MockBrowserWindow {
         webContents: any;
@@ -825,7 +964,12 @@ async function run() {
               return undefined;
             },
             print: (opts: any, cb: (ok: boolean, reason?: string) => void) => {
+              printAttemptCounter += 1;
               printCalls.push(opts);
+              if (failFirstPrintAttempt && printAttemptCounter === 1) {
+                cb(false, 'Invalid printer settings');
+                return;
+              }
               cb(true, '');
             },
           };
@@ -841,7 +985,8 @@ async function run() {
         getContentSize() {
           return contentSizeHistory[contentSizeHistory.length - 1] || [840, 1122];
         }
-        async loadURL(_url: string) {
+        async loadURL(url: string, opts?: any) {
+          loadCalls.push({ url, opts });
           if (throwOnLoad) {
             throw new Error('Simulated loadURL failure');
           }
@@ -928,6 +1073,60 @@ async function run() {
           contentSizeHistory[contentSizeHistory.length - 1],
           [840, 1122],
           'Hidden window MUST restore (840, 1122) in finally even on error'
+        );
+
+        // 5e. Blank/403 receipt guard MUST abort BEFORE calling webContents.print (never print blank paper!)
+        throwOnLoad = false;
+        failFirstPrintAttempt = false;
+        printCalls.length = 0;
+        measuredPxToReturn = {
+          ok: false,
+          hasRoot: false,
+          textPreview: '{"success":false,"error":"FORBIDDEN_DEVICE_ROLE","message":"صلاحية هذا الجهاز المقترن لا تسمح بهذه العملية."}',
+          href: 'http://192.168.1.10:8080/api/pos-receipt/test-print',
+        };
+        const abortedBlank = await renderer.printUrl(
+          'http://192.168.1.10:8080/api/pos-receipt/test-print?embed=1',
+          { silent: true },
+          {
+            allowOrigin: 'http://192.168.1.10:8080',
+            autoMeasureThermalHeight: { widthMm: 80, minHeightMm: 45, maxHeightMm: 2000 },
+          }
+        );
+        assert.equal(abortedBlank.success, false, 'Missing receipt root must abort print');
+        assert.equal(printCalls.length, 0, 'Must NEVER invoke webContents.print on error/blank receipt DOM');
+        assert.ok(
+          String(abortedBlank.error || '').includes('صلاحية هذا الجهاز'),
+          'Extracted server error message must be surfaced to user'
+        );
+
+        // 5f. Driver fallback + sequential copies + LAN deviceToken header forwarding
+        measuredPxToReturn = { ok: true, hasRoot: true, heightPx: 500, textLen: 120 };
+        failFirstPrintAttempt = true;
+        printAttemptCounter = 0;
+        printCalls.length = 0;
+        loadCalls.length = 0;
+        const fakeLanToken = `lab_${'a'.repeat(48)}`;
+        const fallbackRes = await renderer.printUrl(
+          'http://192.168.1.10:8080/api/samples/s1/pos-receipt?embed=1',
+          { silent: true, printBackground: true, deviceName: 'XP-80C' },
+          {
+            allowOrigin: 'http://192.168.1.10:8080',
+            deviceToken: fakeLanToken,
+            thermalCopies: 2,
+            autoMeasureThermalHeight: { widthMm: 80, minHeightMm: 45, maxHeightMm: 2000 },
+          }
+        );
+        assert.equal(fallbackRes.success, true, 'Fallback strategy must succeed after custom pageSize rejection');
+        assert.equal(printCalls.length, 3, '1 failed attempt + 1 fallback attempt (copy 1) + 1 repeat attempt (copy 2)');
+        assert.equal(printCalls[1].pageSize, undefined, 'Fallback attempt must omit rejected custom pageSize');
+        assert.ok(
+          String(loadCalls[0]?.opts?.extraHeaders || '').includes(`x-device-token: ${fakeLanToken}`),
+          'LAN Thin Client print must forward x-device-token header'
+        );
+        assert.ok(
+          String(loadCalls[0]?.opts?.extraHeaders || '').includes(`Cookie: labryo_device_token=${fakeLanToken}`),
+          'LAN Thin Client print must also inject labryo_device_token cookie when cookie store is empty'
         );
       } finally {
         await renderer.destroy();
@@ -1098,7 +1297,11 @@ async function run() {
       const prevWindow = (globalThis as any).window;
       const prevDocument = (globalThis as any).document;
       const prevFetch = (globalThis as any).fetch;
-      const storageMap = new Map<string, string>([['labryo_workstation_id', 'ws-cashier-2']]);
+      const validLanTok = `lab_${'b'.repeat(48)}`;
+      const storageMap = new Map<string, string>([
+        ['labryo_workstation_id', 'ws-cashier-2'],
+        ['labryo_device_token', validLanTok],
+      ]);
       const fetchCalls: string[] = [];
       const electronPrintCalls: Array<{ url: string; opts: any }> = [];
 
@@ -1164,6 +1367,7 @@ async function run() {
         assert.equal(electronPrintCalls[0].opts.thermalWidthMm, 80);
         assert.equal(electronPrintCalls[0].opts.copies, 2);
         assert.equal(electronPrintCalls[0].opts.deviceName, 'Desk2 Thermal 80mm');
+        assert.equal(electronPrintCalls[0].opts.deviceToken, validLanTok, 'Must forward valid LAN deviceToken to Electron printDocument');
         assert.equal(
           fetchCalls.some((u) => u.includes('/mark-printed')),
           false,

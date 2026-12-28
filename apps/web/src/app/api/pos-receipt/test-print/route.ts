@@ -61,6 +61,7 @@ export async function GET(request: Request) {
       name: 'أحمد علي حسن (فاتورة تجريبية)',
       age: 34,
       gender: 'MALE',
+      phone: '07701234567',
     };
 
     const cashierName =

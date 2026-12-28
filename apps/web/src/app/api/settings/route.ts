@@ -11,6 +11,7 @@ import { withAuditActor } from '../../../lib/auditContext';
 import { broadcastEvent, getLocalIpAddress } from '../../../lib/networkDeviceManager';
 import { hasConfiguredSupervisor } from '../../../lib/supervisors';
 import { getAuthModeSql, normalizeStaffRole } from '../../../lib/authSession';
+import { getPairedDeviceRoleMeta } from '../../../lib/lanDeviceRoles';
 import { enforceApiRbac } from '../../../lib/rbacPolicy';
 import {
   assertPlainObject,
@@ -80,6 +81,10 @@ function buildSettingsAuditPayload(
       ? 'تفعيل قفل التقارير بعد الطباعة'
       : 'تعطيل قفل التقارير بعد الطباعة';
     securityHighlights.push(lockLabel);
+  }
+  if (changedKeys.includes('defaultLanDeviceRole')) {
+    const roleMeta = getPairedDeviceRoleMeta(next?.defaultLanDeviceRole);
+    securityHighlights.push(`تحديد الصلاحية الافتراضية للأجهزة الفرعية: ${roleMeta.labelAr}`);
   }
 
   const summary =

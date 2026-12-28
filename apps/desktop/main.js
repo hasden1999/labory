@@ -4865,7 +4865,7 @@ function resolvePrintPageSize(rawUrl, explicitPaperSize) {
   ) {
     const wMm = Number(explicitPaperSize.width);
     const hMm = Number(explicitPaperSize.height);
-    if (wMm >= 20 && wMm <= 120 && hMm >= 12 && hMm <= 100) {
+    if (wMm >= 20 && wMm <= 120 && hMm >= 12 && hMm <= 120) {
       return { width: Math.round(wMm * 1000), height: Math.round(hMm * 1000) };
     }
   }
@@ -4874,7 +4874,7 @@ function resolvePrintPageSize(rawUrl, explicitPaperSize) {
     if (parsed.pathname.includes('/barcode')) {
       const w = Number(parsed.searchParams.get('widthMm'));
       const h = Number(parsed.searchParams.get('heightMm'));
-      if (Number.isFinite(w) && w >= 20 && w <= 120 && Number.isFinite(h) && h >= 12 && h <= 100) {
+      if (Number.isFinite(w) && w >= 20 && w <= 120 && Number.isFinite(h) && h >= 12 && h <= 120) {
         return { width: Math.round(w * 1000), height: Math.round(h * 1000) };
       }
       return { width: 50000, height: 25000 };
@@ -4940,14 +4940,16 @@ function buildElectronPrintOptions(rawUrl, printOptions) {
       ? Math.max(1, Math.min(3, Math.trunc(rawCopies)))
       : 1;
 
+    const electronMajor = parseInt(String(process?.versions?.electron || '').split('.')[0], 10);
+    const canUseDriverDefaultPageSize = Number.isFinite(electronMajor) && electronMajor >= 41;
+
     const electronPrintOpts = {
       silent,
       printBackground: true,
       deviceName: opts.deviceName || '',
-      margins: { marginType: 'none' },
-      scaleFactor: 100,
+      margins: { marginType: 'custom', top: 0, bottom: 0, left: 0, right: 0 },
       landscape: false,
-      copies,
+      ...(canUseDriverDefaultPageSize ? { usePrinterDefaultPageSize: true } : {}),
     };
 
     const viewportSize = {
@@ -4960,6 +4962,7 @@ function buildElectronPrintOptions(rawUrl, printOptions) {
       silent,
       isBarcodePrint: false,
       isThermalReceipt: true,
+      thermalCopies: copies,
       electronPrintOpts,
       viewportSize,
       autoMeasureThermalHeight: {
@@ -4985,26 +4988,82 @@ function buildElectronPrintOptions(rawUrl, printOptions) {
     deviceName: opts.deviceName || '',
     margins: { marginType: 'none' },
   };
-  if (isBarcodePrint) {
-    electronPrintOpts.scaleFactor = 100;
-    electronPrintOpts.landscape = false;
-  }
-  if (resolvedPageSize) {
-    electronPrintOpts.pageSize = resolvedPageSize;
-  }
 
-  let viewportSize = null;
-  if (
+  let effectiveBarcodePageSize =
     isBarcodePrint &&
     resolvedPageSize &&
     typeof resolvedPageSize === 'object' &&
     Number.isFinite(resolvedPageSize.width) &&
     Number.isFinite(resolvedPageSize.height)
-  ) {
+      ? { width: resolvedPageSize.width, height: resolvedPageSize.height }
+      : null;
+
+  if (isBarcodePrint) {
+    const rawDriverMode = String(
+      opts.barcodeDriverMode || cleanUrl.searchParams.get('driverMode') || 'AUTO_EXACT'
+    )
+      .trim()
+      .toUpperCase();
+    const barcodeDriverMode =
+      rawDriverMode === 'FORCE_LANDSCAPE' || rawDriverMode === 'USE_DRIVER_DEFAULTS'
+        ? rawDriverMode
+        : 'AUTO_EXACT';
+
+    const rawRotation = Number(
+      opts.barcodeRotationDeg !== undefined
+        ? opts.barcodeRotationDeg
+        : cleanUrl.searchParams.get('rotation')
+    );
+    const barcodeRotationDeg =
+      rawRotation === 90 || rawRotation === 180 || rawRotation === 270 ? rawRotation : 0;
+
+    if (
+      effectiveBarcodePageSize &&
+      (barcodeRotationDeg === 90 || barcodeRotationDeg === 270) &&
+      effectiveBarcodePageSize.width > effectiveBarcodePageSize.height
+    ) {
+      effectiveBarcodePageSize = {
+        width: effectiveBarcodePageSize.height,
+        height: effectiveBarcodePageSize.width,
+      };
+    }
+
+    electronPrintOpts.scaleFactor = 100;
+    if (barcodeDriverMode === 'USE_DRIVER_DEFAULTS') {
+      const electronMajor = parseInt(String(process?.versions?.electron || '').split('.')[0], 10);
+      if (Number.isFinite(electronMajor) && electronMajor >= 41) {
+        electronPrintOpts.usePrinterDefaultPageSize = true;
+      }
+    } else if (barcodeDriverMode === 'FORCE_LANDSCAPE') {
+      electronPrintOpts.landscape = true;
+      if (effectiveBarcodePageSize) {
+        electronPrintOpts.pageSize = {
+          width: Math.min(effectiveBarcodePageSize.width, effectiveBarcodePageSize.height),
+          height: Math.max(effectiveBarcodePageSize.width, effectiveBarcodePageSize.height),
+        };
+      }
+    } else {
+      electronPrintOpts.landscape = false;
+      if (effectiveBarcodePageSize) {
+        electronPrintOpts.pageSize = effectiveBarcodePageSize;
+      }
+    }
+  } else if (resolvedPageSize) {
+    electronPrintOpts.pageSize = resolvedPageSize;
+  }
+
+  let viewportSize = null;
+  if (effectiveBarcodePageSize) {
     const pxPerMm = 96 / 25.4;
     viewportSize = {
-      width: Math.max(120, Math.min(Math.ceil((resolvedPageSize.width / 1000) * pxPerMm), 1600)),
-      height: Math.max(80, Math.min(Math.ceil((resolvedPageSize.height / 1000) * pxPerMm), 1600)),
+      width: Math.max(
+        120,
+        Math.min(Math.ceil((effectiveBarcodePageSize.width / 1000) * pxPerMm), 1600)
+      ),
+      height: Math.max(
+        80,
+        Math.min(Math.ceil((effectiveBarcodePageSize.height / 1000) * pxPerMm), 1600)
+      ),
     };
   }
 
@@ -5098,24 +5157,39 @@ async function executeSilentPrint(rawUrl, printOptions, sourceSession = null) {
   const {
     cleanUrl,
     silent,
+    thermalCopies,
     electronPrintOpts,
     viewportSize,
     autoMeasureThermalHeight,
   } = buildElectronPrintOptions(rawUrl, printOptions);
+  const rawDeviceToken =
+    printOptions && typeof printOptions.deviceToken === 'string' ? printOptions.deviceToken.trim() : '';
+  const safeDeviceToken = /^lab_[0-9a-f]{48}$/.test(rawDeviceToken) ? rawDeviceToken : '';
 
   // Reuse pooled hidden BrowserWindow for fast silent printing (avoids spawning/destroying a Chromium renderer per print)
   if (silent) {
     try {
       const renderer = getElectronPdfRenderer();
       const cookieHeader = await resolveSessionCookieHeader(cleanUrl, sourceSession);
-      return await renderer.printUrl(cleanUrl, electronPrintOpts, {
+      const printResult = await renderer.printUrl(cleanUrl, electronPrintOpts, {
         allowOrigin: resolveRendererAllowOrigin(cleanUrl),
         viewportSize,
         cookieHeader,
+        ...(safeDeviceToken ? { deviceToken: safeDeviceToken } : {}),
+        ...(thermalCopies ? { thermalCopies } : {}),
         ...(autoMeasureThermalHeight ? { autoMeasureThermalHeight } : {}),
       });
+      if (!printResult || !printResult.success) {
+        const errText = printResult?.error || printResult?.failureReason || 'unknown';
+        console.warn('[Desktop Print] Silent print failed:', cleanUrl, errText);
+        appendDesktopLog(`[Desktop Print] Silent print failed (${errText}): ${cleanUrl}`);
+      }
+      return printResult;
     } catch (err) {
-      return { success: false, error: err?.message || 'Print failed' };
+      const msg = err?.message || 'Print failed';
+      console.warn('[Desktop Print] Silent print exception:', msg);
+      appendDesktopLog(`[Desktop Print] Silent print exception: ${msg}`);
+      return { success: false, error: msg };
     } finally {
       restoreMainWindowFocus();
     }
@@ -5139,7 +5213,19 @@ async function executeSilentPrint(rawUrl, printOptions, sourceSession = null) {
   };
 
   try {
-    await printWin.loadURL(cleanUrl);
+    const cookieHeader = await resolveSessionCookieHeader(cleanUrl, sourceSession);
+    const {
+      measureThermalReceiptPageSize,
+      inspectThermalReceiptDom,
+      buildAuthExtraHeaders,
+      supportsUsePrinterDefaultPageSize,
+    } = require('./services/electronPdfRenderer');
+    const extraHeaders = buildAuthExtraHeaders(cookieHeader, safeDeviceToken);
+    if (extraHeaders) {
+      await printWin.loadURL(cleanUrl, { extraHeaders });
+    } else {
+      await printWin.loadURL(cleanUrl);
+    }
     if (autoMeasureThermalHeight && printWin.webContents && typeof printWin.webContents.setZoomFactor === 'function') {
       try {
         printWin.webContents.setZoomFactor(1);
@@ -5153,13 +5239,28 @@ async function executeSilentPrint(rawUrl, printOptions, sourceSession = null) {
 
     let effectivePrintOpts = electronPrintOpts;
     if (autoMeasureThermalHeight) {
-      const { measureThermalReceiptPageSize } = require('./services/electronPdfRenderer');
-      const measuredPageSize = await measureThermalReceiptPageSize(printWin, autoMeasureThermalHeight);
-      if (measuredPageSize) {
-        effectivePrintOpts = {
-          ...electronPrintOpts,
-          pageSize: measuredPageSize,
+      const domCheck = await inspectThermalReceiptDom(printWin);
+      if (!domCheck.ok) {
+        closeSafely();
+        return {
+          success: false,
+          failureReason: 'thermal_content_invalid',
+          error: domCheck.error || 'تعذر تحميل محتوى الفاتورة الحرارية من الخادم.',
         };
+      }
+      if (!supportsUsePrinterDefaultPageSize()) {
+        const measuredPageSize = await measureThermalReceiptPageSize(
+          printWin,
+          autoMeasureThermalHeight,
+          domCheck.heightPx
+        );
+        if (measuredPageSize) {
+          effectivePrintOpts = {
+            ...electronPrintOpts,
+            pageSize: measuredPageSize,
+          };
+          delete effectivePrintOpts.usePrinterDefaultPageSize;
+        }
       }
     }
 
@@ -5347,6 +5448,32 @@ function createMainWindow() {
         (parsed.hostname === '127.0.0.1' ||
           parsed.hostname === 'localhost' ||
           (isLanClientMode && lanServerOrigin && parsed.origin === lanServerOrigin));
+      const isPosReceiptPath =
+        parsed.pathname.includes('/pos-receipt') ||
+        parsed.pathname.includes('/api/pos-receipt/test-print');
+      if (isAllowedOrigin && isPosReceiptPath) {
+        const wantsAutoprint =
+          parsed.searchParams.get('autoprint') === '1' ||
+          parsed.searchParams.get('autoprint') === 'true';
+        if (wantsAutoprint) {
+          executeSilentPrint(url, { silent: true, isThermalReceipt: true }).catch(() => {});
+          return { action: 'deny' };
+        }
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 460,
+            height: 760,
+            autoHideMenuBar: true,
+            backgroundColor: '#e2e8f0',
+            webPreferences: {
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+            },
+          },
+        };
+      }
       if (isAllowedOrigin && (parsed.pathname.includes('/print') || parsed.pathname.includes('/receipt') || parsed.pathname.includes('/barcode'))) {
         executeSilentPrint(url, { silent: true }).catch(() => {});
         return { action: 'deny' };

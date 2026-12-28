@@ -1050,6 +1050,68 @@ export function parseHl7V2Messages(raw: string): ParsedAnalyzerMessage[] {
         };
         break;
       }
+      case 'SPM': {
+        // HL7 v2.5 OUL^R22 specimen segment (e.g. Snibe MAGLUMI X3):
+        // SPM|1|1234567^^^A006^2||0|||||||P|||||||| (SPM-2 = specimen/sample ID, SPM-11 = role: P=Patient, Q=QC, C=Calibrator)
+        const extractSpmToken = (rawField?: string): string => {
+          const cleanedField = stripHl7Quotes(rawField);
+          if (!cleanedField) return '';
+          if (!cleanedField.includes('^')) return cleanedField;
+          const parts = cleanedField.split('^').map((p) => stripHl7Quotes(p));
+          return parts[0] || parts.find(Boolean) || '';
+        };
+        const spm2 = extractSpmToken(fields[2]);
+        const spm3 = extractSpmToken(fields[3]);
+        const rawSpmSample =
+          (spm2 && !isNonSampleObrToken(spm2) ? spm2 : '') ||
+          (spm3 && !isNonSampleObrToken(spm3) ? spm3 : '');
+        const spmRole = stripHl7Quotes(fields[11]?.split('^')[0]).toUpperCase();
+        const spmIsQc = spmRole === 'Q' || spmRole === 'C';
+        const spmNumMatch = rawSpmSample ? rawSpmSample.match(/\d+/) : null;
+        const parsedSpmNumber = spmNumMatch ? parseInt(spmNumMatch[0], 10) : undefined;
+
+        if (currentBlock && (currentBlock.hasObr || currentBlock.items.length > 0 || currentBlock.sampleBarcode)) {
+          const isDifferentSpecimen =
+            Boolean(rawSpmSample && currentBlock.sampleBarcode && rawSpmSample !== currentBlock.sampleBarcode) ||
+            Boolean(
+              parsedSpmNumber !== undefined &&
+                currentBlock.sampleNumber !== undefined &&
+                parsedSpmNumber !== currentBlock.sampleNumber
+            ) ||
+            Boolean(currentBlock.items.length > 0 && rawSpmSample);
+
+          if (isDifferentSpecimen) {
+            flushCurrentBlock();
+          }
+        }
+
+        if (!currentBlock) {
+          currentBlock = {
+            patientId: currentPatient.patientId,
+            patientName: currentPatient.patientName,
+            pidSampleCandidate: currentPatient.pidSampleCandidate,
+            alternateSampleBarcodes: [],
+            messageType,
+            isControlOrCalibration: mshIsControlOrCalibration || spmIsQc,
+            items: [],
+            histograms: {},
+            lines: [],
+            hasObr: false,
+            hasPid: Boolean(currentPatient.patientId || currentPatient.patientName),
+          };
+        } else if (mshIsControlOrCalibration || spmIsQc) {
+          currentBlock.isControlOrCalibration = true;
+        }
+
+        if (rawSpmSample && !currentBlock.sampleBarcode) {
+          currentBlock.sampleBarcode = rawSpmSample;
+          if (parsedSpmNumber !== undefined) {
+            currentBlock.sampleNumber = parsedSpmNumber;
+          }
+        }
+        currentBlock.lines.push(line);
+        break;
+      }
       case 'OBR': {
         // Prefer Placer Order Number (OBR-2, e.g. barcode/LIS sample ID in Acculab ABA & CIA3000)
         // UNLESS the analyzer is Wondfo (SmarLumi FC-2100 sends reagent/card barcode like FY1825901F

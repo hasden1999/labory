@@ -43,8 +43,11 @@ import {
   createInitialSnapshot,
   hydrateSnapshotFromServerProfile,
   mergeImportedSnapshot,
+  resolveDesignerPrimaryCommitScope,
   snapshotToSettingsPayload,
+  type DesignerCommitScope,
   type DesignerSnapshot,
+  type DesignerStepKey,
   type SettingsDiffResult,
 } from './designer/designerState';
 import type { UpdateDesignFn } from './designer/DesignerPrimitives';
@@ -55,7 +58,7 @@ import Step4SecurityReports from './designer/Step4SecurityReports';
 
 export { HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, CBC_LAYOUT_TEMPLATES_LIST };
 
-type DesignerStepId = 'STEP1_TEMPLATE' | 'STEP2_IDENTITY' | 'STEP3_RESULTS' | 'STEP4_PAPER' | 'SECURITY_PANEL';
+type DesignerStepId = DesignerStepKey;
 type PreviewSimMode = 'normal' | 'dense' | 'cbc' | 'urinalysis' | 'blank' | 'unlined' | 'letterhead';
 type PreviewZoomMode = 'fit-page' | 'fit' | 0.75 | 1;
 
@@ -130,12 +133,12 @@ export default function PaperDesignerV2() {
   const hasHydratedRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [commitModalScope, setCommitModalScope] = useState<'appearance' | 'security' | null>(null);
+  const [commitModalScope, setCommitModalScope] = useState<DesignerCommitScope | null>(null);
   const [ackOverflowRisk, setAckOverflowRisk] = useState(false);
   const [conflictInfo, setConflictInfo] = useState<{
     serverRevision: number;
     serverSnapshot: Record<string, any>;
-    scope: 'appearance' | 'security';
+    scope: DesignerCommitScope;
   } | null>(null);
   const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
   const [pendingLeaveNav, setPendingLeaveNav] = useState<
@@ -326,10 +329,14 @@ export default function PaperDesignerV2() {
     () => computeDesignerSettingsDiff(approvedBaseline, state, 'security'),
     [approvedBaseline, state]
   );
+  const allDiff: SettingsDiffResult = useMemo(
+    () => computeDesignerSettingsDiff(approvedBaseline, state, 'all'),
+    [approvedBaseline, state]
+  );
   const isAppearanceDirty = appearanceDiff.changedKeys.length > 0;
   const isSecurityDirty = securityDiff.changedKeys.length > 0;
   const isAnyDirty = isAppearanceDirty || isSecurityDirty;
-  const totalDirtyCount = appearanceDiff.summaryItems.length + securityDiff.summaryItems.length;
+  const totalDirtyCount = allDiff.summaryItems.length;
   isAnyDirtyRef.current = isAnyDirty;
 
   // Warn before closing/reloading browser tab if draft has unsaved changes (NEVER auto-save!)
@@ -858,7 +865,23 @@ export default function PaperDesignerV2() {
         );
         setConversionSuccessMsg(`تم تحويل وتحديث أسعار كافة الفحوصات بالكتالوج لتناسب (${res.toCurrency})`);
         if (res.tests && res.panels) catalogCache.update(res.tests, res.panels);
-        await updateLabProfile({ currency: res.toCurrency } as any);
+        try {
+          const savedCurr = await apiRequest('/settings', 'POST', {
+            currency: res.toCurrency,
+            isConfigured: true,
+          });
+          if (savedCurr && typeof savedCurr === 'object') {
+            applyServerSettingsSnapshot(savedCurr);
+            setApprovedBaseline((prev) => ({ ...prev, currency: res.toCurrency }));
+            setApprovedRevision(Number(savedCurr.settingsRevision ?? approvedRevision + 1));
+          } else {
+            await updateLabProfile({ currency: res.toCurrency } as any);
+            setApprovedBaseline((prev) => ({ ...prev, currency: res.toCurrency }));
+          }
+        } catch {
+          await updateLabProfile({ currency: res.toCurrency } as any);
+          setApprovedBaseline((prev) => ({ ...prev, currency: res.toCurrency }));
+        }
       } else {
         throw new Error(res?.message || 'فشل التحويل');
       }
@@ -879,7 +902,23 @@ export default function PaperDesignerV2() {
         setIsCustomCurrency(false);
         setCustomMultiplier('1');
         if (res.tests && res.panels) catalogCache.update(res.tests, res.panels);
-        await updateLabProfile({ currency: 'د.ع' } as any);
+        try {
+          const savedCurr = await apiRequest('/settings', 'POST', {
+            currency: 'د.ع',
+            isConfigured: true,
+          });
+          if (savedCurr && typeof savedCurr === 'object') {
+            applyServerSettingsSnapshot(savedCurr);
+            setApprovedBaseline((prev) => ({ ...prev, currency: 'د.ع' }));
+            setApprovedRevision(Number(savedCurr.settingsRevision ?? approvedRevision + 1));
+          } else {
+            await updateLabProfile({ currency: 'د.ع' } as any);
+            setApprovedBaseline((prev) => ({ ...prev, currency: 'د.ع' }));
+          }
+        } catch {
+          await updateLabProfile({ currency: 'د.ع' } as any);
+          setApprovedBaseline((prev) => ({ ...prev, currency: 'د.ع' }));
+        }
         toast.success('تمت استعادة كافة أسعار الفحوصات بالدينار العراقي (د.ع) بنجاح!', 'تمت الاستعادة');
         setConversionSuccessMsg('تمت استعادة الكتالوج بالكامل إلى التسعير العراقي الأصلي المعتمد (د.ع)');
       }
@@ -918,7 +957,7 @@ export default function PaperDesignerV2() {
   };
 
   // Explicit Commit Handler (saves ONLY modified fields + checks freshness before committing)
-  const executeCommit = async (scope: 'appearance' | 'security', forceOverConflict = false) => {
+  const executeCommit = async (scope: DesignerCommitScope, forceOverConflict = false) => {
     const diff = computeDesignerSettingsDiff(approvedBaseline, stateRef.current, scope);
     if (diff.changedKeys.length === 0) {
       setCommitModalScope(null);
@@ -949,20 +988,20 @@ export default function PaperDesignerV2() {
       if (saved && typeof saved === 'object') {
         applyServerSettingsSnapshot(saved);
         const nextApproved = hydrateSnapshotFromServerProfile(saved, stateRef.current);
-        // Preserve any unsaved changes in the OTHER scope (e.g. if committing appearance while security has edits)
+        // Preserve any unsaved changes in the OTHER scope (only if committing a single partial scope)
         const nextBaseline = nextApproved;
         setApprovedBaseline(nextBaseline);
         setApprovedRevision(Number(saved.settingsRevision ?? approvedRevision + 1));
-        if (scope === 'appearance' && !isSecurityDirty) {
-          stateRef.current = nextBaseline;
-          setState(nextBaseline);
-          setHistory({ past: [], future: [] });
-        } else if (scope === 'security' && !isAppearanceDirty) {
+        if (
+          scope === 'all' ||
+          (scope === 'appearance' && !isSecurityDirty) ||
+          (scope === 'security' && !isAppearanceDirty)
+        ) {
           stateRef.current = nextBaseline;
           setState(nextBaseline);
           setHistory({ past: [], future: [] });
         } else {
-          // Both scopes had edits: sync committed scope keys from normalized server snapshot while keeping the other scope dirty
+          // Both scopes had edits while committing only one scope: sync committed scope keys while keeping the other scope dirty
           const mergedState: DesignerSnapshot = { ...stateRef.current };
           for (const k of diff.changedKeys) {
             if (k in nextBaseline) {
@@ -979,7 +1018,9 @@ export default function PaperDesignerV2() {
       toast.success(
         scope === 'security'
           ? 'تم اعتماد إعدادات الأمان والسلوك السريري بنجاح.'
-          : `تم حفظ واعتماد التصميم (${diff.summaryItems.length} تعديل) بنجاح!`,
+          : scope === 'all'
+            ? `تم حفظ واعتماد جميع التعديلات (${diff.summaryItems.length} تعديل) بنجاح!`
+            : `تم حفظ واعتماد التصميم (${diff.summaryItems.length} تعديل) بنجاح!`,
         'تم الاعتماد'
       );
     } catch (err: any) {
@@ -991,8 +1032,8 @@ export default function PaperDesignerV2() {
     }
   };
 
-  const handleOpenCommitModal = (scope: 'appearance' | 'security') => {
-    const diff = scope === 'security' ? securityDiff : appearanceDiff;
+  const handleOpenCommitModal = (scope: DesignerCommitScope) => {
+    const diff = scope === 'all' ? allDiff : scope === 'security' ? securityDiff : appearanceDiff;
     if (diff.changedKeys.length === 0) {
       toast.info('التصميم مطابق للنسخة المعتمدة حالياً.');
       return;
@@ -1243,6 +1284,22 @@ export default function PaperDesignerV2() {
   const scaledHeight = Math.round(totalUnscaledHeight * scale);
 
   const isSearching = searchQuery.trim().length > 0;
+  const primaryCommitScope = useMemo(
+    () =>
+      resolveDesignerPrimaryCommitScope({
+        activeStep,
+        isSearching,
+        isAppearanceDirty,
+        isSecurityDirty,
+      }),
+    [activeStep, isSearching, isAppearanceDirty, isSecurityDirty]
+  );
+  const activeCommitDiff =
+    commitModalScope === 'all'
+      ? allDiff
+      : commitModalScope === 'security'
+        ? securityDiff
+        : appearanceDiff;
   const specialFormOverflowRisk = useMemo(
     () =>
       assessSpecialFormOverflowRisk({
@@ -1539,7 +1596,7 @@ export default function PaperDesignerV2() {
           <div
             role="status"
             className="labryo-designer-status-pill"
-            data-draft-status={saveError ? 'error' : isAppearanceDirty ? 'draft' : 'approved'}
+            data-draft-status={saveError ? 'error' : isAnyDirty ? 'draft' : 'approved'}
             style={{
               height: '28px',
               display: 'inline-flex',
@@ -1552,15 +1609,15 @@ export default function PaperDesignerV2() {
               fontWeight: 800,
               background: saveError
                 ? 'rgba(239, 68, 68, 0.12)'
-                : isAppearanceDirty
+                : isAnyDirty
                   ? 'rgba(245, 158, 11, 0.14)'
                   : 'rgba(16, 185, 129, 0.12)',
               border: saveError
                 ? '1px solid rgba(239, 68, 68, 0.35)'
-                : isAppearanceDirty
+                : isAnyDirty
                   ? '1px solid rgba(245, 158, 11, 0.4)'
                   : '1px solid rgba(16, 185, 129, 0.32)',
-              color: saveError ? '#dc2626' : isAppearanceDirty ? '#b45309' : '#059669',
+              color: saveError ? '#dc2626' : isAnyDirty ? '#b45309' : '#059669',
               flexShrink: 0,
             }}
           >
@@ -1570,7 +1627,7 @@ export default function PaperDesignerV2() {
                 <button
                   type="button"
                   className="btn-compact"
-                  onClick={() => void executeCommit(activeStep === 'SECURITY_PANEL' ? 'security' : 'appearance')}
+                  onClick={() => void executeCommit(primaryCommitScope)}
                   style={{
                     border: 'none',
                     background: '#dc2626',
@@ -1585,8 +1642,8 @@ export default function PaperDesignerV2() {
                   إعادة المحاولة
                 </button>
               </>
-            ) : isAppearanceDirty ? (
-              <span>مسودة غير معتمدة ({appearanceDiff.summaryItems.length})</span>
+            ) : isAnyDirty ? (
+              <span>مسودة غير معتمدة ({totalDirtyCount})</span>
             ) : (
               <>
                 <CheckCircle2 size={12} />
@@ -1947,10 +2004,8 @@ export default function PaperDesignerV2() {
           {/* Primary Explicit Commit Button */}
           <button
             type="button"
-            onClick={() =>
-              handleOpenCommitModal(activeStep === 'SECURITY_PANEL' ? 'security' : 'appearance')
-            }
-            disabled={saving || (activeStep === 'SECURITY_PANEL' ? !isSecurityDirty : !isAppearanceDirty)}
+            onClick={() => handleOpenCommitModal(primaryCommitScope)}
+            disabled={saving || !isAnyDirty}
             className="btn-cyan-primary btn-compact labryo-designer-commit-btn"
             style={{
               height: '32px',
@@ -1962,19 +2017,15 @@ export default function PaperDesignerV2() {
               gap: '5px',
               borderRadius: '8px',
               border: 'none',
-              opacity:
-                saving || (activeStep === 'SECURITY_PANEL' ? !isSecurityDirty : !isAppearanceDirty) ? 0.55 : 1,
-              cursor:
-                saving || (activeStep === 'SECURITY_PANEL' ? !isSecurityDirty : !isAppearanceDirty)
-                  ? 'not-allowed'
-                  : 'pointer',
+              opacity: saving || !isAnyDirty ? 0.55 : 1,
+              cursor: saving || !isAnyDirty ? 'not-allowed' : 'pointer',
             }}
           >
             <Check size={14} />
             <span>
               {saving
                 ? 'جاري الاعتماد...'
-                : activeStep === 'SECURITY_PANEL'
+                : primaryCommitScope === 'security' && activeStep === 'SECURITY_PANEL' && !isSearching
                   ? 'حفظ الأمان والسلوك'
                   : 'حفظ واعتماد'}
             </span>
@@ -2007,7 +2058,7 @@ export default function PaperDesignerV2() {
             padding: '0 8px',
           }}
         >
-          الإعدادات{isAppearanceDirty ? ` (${appearanceDiff.summaryItems.length})` : ''}
+          الإعدادات{isAnyDirty ? ` (${totalDirtyCount})` : ''}
         </button>
         <button
           type="button"
@@ -2273,8 +2324,10 @@ export default function PaperDesignerV2() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleOpenCommitModal('security')}
-                      disabled={saving || !isSecurityDirty}
+                      onClick={() =>
+                        handleOpenCommitModal(isAppearanceDirty && isSecurityDirty ? 'all' : primaryCommitScope)
+                      }
+                      disabled={saving || !isAnyDirty}
                       className="btn-cyan-primary"
                       style={{
                         padding: '5px 12px',
@@ -2282,11 +2335,15 @@ export default function PaperDesignerV2() {
                         fontWeight: 800,
                         borderRadius: '7px',
                         border: 'none',
-                        opacity: saving || !isSecurityDirty ? 0.55 : 1,
-                        cursor: saving || !isSecurityDirty ? 'not-allowed' : 'pointer',
+                        opacity: saving || !isAnyDirty ? 0.55 : 1,
+                        cursor: saving || !isAnyDirty ? 'not-allowed' : 'pointer',
                       }}
                     >
-                      حفظ الأمان والسلوك ({securityDiff.summaryItems.length})
+                      {isAppearanceDirty && isSecurityDirty
+                        ? `حفظ واعتماد الكل (${totalDirtyCount})`
+                        : primaryCommitScope === 'appearance'
+                          ? `حفظ التعديلات (${appearanceDiff.summaryItems.length})`
+                          : `حفظ الأمان والسلوك (${securityDiff.summaryItems.length})`}
                     </button>
                   </div>
                 )}
@@ -2646,7 +2703,7 @@ export default function PaperDesignerV2() {
               <span>
                 {state.paperSize} • {livePreviewPageCount} صفحة
               </span>
-              {isAppearanceDirty ? (
+              {isAnyDirty ? (
                 <span style={{ color: '#b45309', fontWeight: 800 }}>معاينة تجريبية (مسودة غير معتمدة)</span>
               ) : (
                 <span style={{ color: '#059669' }}>✓ التصميم المعتمد</span>
@@ -2863,7 +2920,9 @@ export default function PaperDesignerV2() {
               <strong style={{ fontSize: '14.5px', color: 'var(--text-main)' }}>
                 {commitModalScope === 'security'
                   ? 'تأكيد حفظ إعدادات الأمان والسلوك السريري'
-                  : 'ملخص التعديلات قبل اعتماد التصميم'}
+                  : commitModalScope === 'all'
+                    ? 'ملخص جميع التعديلات قبل الحفظ والاعتماد'
+                    : 'ملخص التعديلات قبل اعتماد التصميم'}
               </strong>
               <button
                 type="button"
@@ -2891,7 +2950,7 @@ export default function PaperDesignerV2() {
                 border: '1px solid var(--border-color)',
               }}
             >
-              {(commitModalScope === 'security' ? securityDiff : appearanceDiff).summaryItems.map((item) => (
+              {activeCommitDiff.summaryItems.map((item) => (
                 <div
                   key={item.key}
                   style={{
@@ -2972,7 +3031,7 @@ export default function PaperDesignerV2() {
               </div>
             )}
 
-            {commitModalScope === 'appearance' && specialFormOverflowRisk.level === 'block' && (
+            {(commitModalScope === 'appearance' || commitModalScope === 'all') && specialFormOverflowRisk.level === 'block' && (
               <div
                 role="alert"
                 style={{
@@ -3014,7 +3073,7 @@ export default function PaperDesignerV2() {
                   type="button"
                   disabled={
                     saving ||
-                    (commitModalScope === 'appearance' &&
+                    ((commitModalScope === 'appearance' || commitModalScope === 'all') &&
                       specialFormOverflowRisk.level === 'block' &&
                       !ackOverflowRisk)
                   }
@@ -3027,14 +3086,14 @@ export default function PaperDesignerV2() {
                     borderRadius: '8px',
                     cursor:
                       saving ||
-                      (commitModalScope === 'appearance' &&
+                      ((commitModalScope === 'appearance' || commitModalScope === 'all') &&
                         specialFormOverflowRisk.level === 'block' &&
                         !ackOverflowRisk)
                         ? 'not-allowed'
                         : 'pointer',
                     opacity:
                       saving ||
-                      (commitModalScope === 'appearance' &&
+                      ((commitModalScope === 'appearance' || commitModalScope === 'all') &&
                         specialFormOverflowRisk.level === 'block' &&
                         !ackOverflowRisk)
                         ? 0.5

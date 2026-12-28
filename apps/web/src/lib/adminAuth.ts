@@ -7,6 +7,7 @@ export interface AdminUser {
   role: string;
   isAdmin?: boolean;
   virtual?: boolean;
+  deviceRole?: string;
 }
 
 export interface AuthMeResponse {

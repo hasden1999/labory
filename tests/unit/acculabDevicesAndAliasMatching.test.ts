@@ -139,8 +139,8 @@ describe('2. End-to-End SQLite Ingest: Alias Matching, Cross-Domain Isolation & 
       'FBS', 'GLU-F', 'RBS', 'GLU-R', 'UREA', 'CREAT', 'UA', 'URIC',
       'ALT', 'GPT', 'AST', 'GOT', 'ALP', 'GGT', 'TBIL', 'TSB', 'DIR-BIL', 'INDIR-BIL',
       'TP', 'ALB', 'CHOL', 'TG', 'HDL', 'LDL', 'CA', 'PHOS', 'MG', 'IRON', 'TIBC', 'CRP-Q', 'ASOT',
-      'TSH', 'FT4', 'FT3', 'TT4', 'TT3', 'ANTI-TPO', 'TPO', 'LH', 'FSH', 'PRL', 'E2', 'PROG', 'PRG',
-      'TESTO', 'AMH', 'BHCG', 'VITD', 'VITB12', 'FOLATE', 'FER', 'FERR', 'INSULIN', 'CPEPTIDE',
+      'TSH', 'FT4', 'FT3', 'TT4', 'TT3', 'ANTI-TPO', 'TPO', 'TGL', 'LH', 'FSH', 'PRL', 'E2', 'PROG', 'PRG',
+      'TESTO', 'AMH', 'BHCG', 'VITD', 'VITB12', 'FOLATE', 'FER', 'FERR', 'INSULIN', 'CPEPTIDE', 'CALCITONIN', 'CT',
       'PSA', 'PSA-TOT', 'FPSA', 'CEA', 'AFP', 'CA125', 'CA15-3', 'CA19-9',
       'TROP-I', 'NT-PROBNP', 'DDIMER', 'PCT', 'HBSAG', 'HBSAB', 'HCVAB', 'HIV', 'SYPH-EIA',
       'TOXO-G', 'TOXO-M', 'RUB-G', 'CMV-G', 'IGE',
@@ -814,5 +814,98 @@ describe('2. End-to-End SQLite Ingest: Alias Matching, Cross-Domain Isolation & 
       rawPayload: acculabUnregisteredWire,
     });
     assert.strictEqual(resAcculabUnreg.sampleMatched, false, 'Unregistered Acculab OBR-2=99999 must NEVER fall back to OBR-3 seq=1099');
+
+    // -----------------------------------------------------------------------
+    // F) Snibe MAGLUMI X3 End-to-End SQLite Ingest (OUL^R22 + SPM + Cross-Domain Safety)
+    //    Verifies TG (Thyroglobulin) -> TGL without overwriting Chemistry TG (Triglycerides),
+    //    CT (Calcitonin) -> CALCITONIN without overwriting Coagulation CT (Clotting Time),
+    //    TP (Syphilis) -> SYPH-EIA without overwriting Chemistry TP (Total Protein),
+    //    and SPM-11=Q QC message ignored cleanly.
+    // -----------------------------------------------------------------------
+    const devSnibeX3 = await createDeviceSql({ presetId: 'snibe_maglumi_x3', ipAddress: '192.168.50.63' });
+    assert.strictEqual(devSnibeX3.port, 5000);
+    assert.strictEqual(devSnibeX3.category, 'IMMUNOLOGY');
+    assert.ok(devSnibeX3.mappings.length >= 50, 'Snibe MAGLUMI X3 must persist immunology/hormone mappings');
+
+    const sampleSnibeX3 = await prisma.sample.create({
+      data: {
+        id: 'smp-7020-snibe-x3',
+        sampleNumber: 7020,
+        patientId: patient.id,
+        status: 'RECEIVED',
+        priceTotal: 100000,
+        paidAmount: 100000,
+        remainingAmount: 0,
+      },
+    });
+    for (const c of ['TSH', 'FT4', 'VITD', 'TGL', 'TG', 'CALCITONIN', 'CT', 'SYPH-EIA', 'TP']) {
+      await prisma.sampleTest.create({
+        data: {
+          id: `st-7020-${c}`,
+          sampleId: sampleSnibeX3.id,
+          testId: catalogIdByCode.get(c)!,
+          status: 'PENDING',
+          priceAtTime: 10000,
+        },
+      });
+    }
+
+    const snibeX3OulR22 = [
+      'MSH|^~\\&|MAGLUMI X3||Lis||20261228142000||OUL^R22|42|P|2.5|||NE|NE||UTF-8',
+      'SPM|1|7020^^^A006^2||0|||||||P||||||||',
+      'ORC|NW||||||0||20261228141500|||',
+      'OBR|1|||TSH',
+      'OBX|1||TSH||2.15|uIU/mL|0.30-4.50|N|||F',
+      'OBR|2|||FT4',
+      'OBX|1||FT4||1.28|ng/dL|0.89-1.76|N|||F',
+      'OBR|3|||25-OH VD',
+      'OBX|1||25-OH VD||36.4|ng/mL|30-100|N|||F',
+      'OBR|4|||TG',
+      'OBX|1||TG||14.2|ng/mL|1.4-78|N|||F',
+      'OBR|5|||CT',
+      'OBX|1||CT||4.5|pg/mL|0-10|N|||F',
+      'OBR|6|||TP',
+      'OBX|1||TP||Non-Reactive (0.09)|S/CO|<1.0|N|||F',
+    ].join('\r');
+
+    const resSnibeX3 = await processDeviceIngestSql({
+      apiKey: devSnibeX3.apiKey,
+      deviceId: devSnibeX3.id,
+      protocol: 'HL7_V2',
+      rawPayload: snibeX3OulR22,
+    });
+    assert.strictEqual(resSnibeX3.success, true);
+    assert.strictEqual(resSnibeX3.appliedItems, 6);
+
+    const snibeRows = await prisma.sampleTest.findMany({
+      where: { sampleId: sampleSnibeX3.id },
+      include: { test: true },
+    });
+    const snibeMap = new Map(snibeRows.map((r) => [String(r.test.code).toUpperCase(), r.resultValue]));
+    assert.strictEqual(snibeMap.get('TSH'), '2.15');
+    assert.strictEqual(snibeMap.get('FT4'), '1.28');
+    assert.strictEqual(snibeMap.get('VITD'), '36.4');
+    assert.strictEqual(snibeMap.get('TGL'), '14.2', 'Snibe MAGLUMI X3 TG must map to Thyroglobulin (TGL)');
+    assert.strictEqual(snibeMap.get('TG'), null, 'Snibe MAGLUMI X3 TG must NEVER overwrite Chemistry Triglycerides (TG)');
+    assert.strictEqual(snibeMap.get('CALCITONIN'), '4.5', 'Snibe MAGLUMI X3 CT must map to Calcitonin');
+    assert.strictEqual(snibeMap.get('CT'), null, 'Snibe MAGLUMI X3 CT must NEVER overwrite Coagulation Clotting Time (CT)');
+    assert.strictEqual(snibeMap.get('SYPH-EIA'), 'Non-Reactive (0.09)', 'Snibe MAGLUMI X3 TP must map to Syphilis');
+    assert.strictEqual(snibeMap.get('TP'), null, 'Snibe MAGLUMI X3 TP must NEVER overwrite Chemistry Total Protein (TP)');
+
+    const incomingBeforeX3Qc = await prisma.incomingResult.count();
+    const resX3Qc = await processDeviceIngestSql({
+      apiKey: devSnibeX3.apiKey,
+      deviceId: devSnibeX3.id,
+      protocol: 'HL7_V2',
+      rawPayload: [
+        'MSH|^~\\&|MAGLUMI X3||Lis||20261228142500||OUL^R22|43|P|2.5|||NE|NE||UTF-8',
+        'SPM|1|QC-X3^^^A001^1||0|||||||Q||||||||',
+        'OBR|1|||TSH',
+        'OBX|1||TSH||5.10|uIU/mL|4.5-5.8|N|||F',
+      ].join('\r'),
+    });
+    assert.strictEqual(resX3Qc.success, true);
+    assert.strictEqual(resX3Qc.status, 'IGNORED_QC');
+    assert.strictEqual(await prisma.incomingResult.count(), incomingBeforeX3Qc, 'Snibe MAGLUMI X3 QC must not pollute IncomingResult');
   });
 });

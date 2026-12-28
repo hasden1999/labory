@@ -776,7 +776,6 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       const res = await printSamplePosReceipt({
         sampleId: String(targetId),
         labProfile,
-        silent: true,
       });
       if (res.success) {
         toast.success(`تم إرسال الفاتورة الحرارية (#${target.sampleNumber || targetId}) للطباعة`);
@@ -1561,7 +1560,6 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         void printSamplePosReceipt({
           sampleId: paidSampleId,
           labProfile,
-          silent: true,
         }).then((res) => {
           if (!res.success && res.error) {
             toast.warning(res.error, 'الفاتورة الحرارية');

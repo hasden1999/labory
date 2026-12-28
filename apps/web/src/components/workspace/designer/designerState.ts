@@ -1023,6 +1023,43 @@ export interface SettingsDiffResult {
   summaryItems: Array<{ key: string; labelAr: string; from: string; to: string }>;
 }
 
+export type DesignerCommitScope = 'appearance' | 'security' | 'all';
+export type DesignerStepKey =
+  | 'STEP1_TEMPLATE'
+  | 'STEP2_IDENTITY'
+  | 'STEP3_RESULTS'
+  | 'STEP4_PAPER'
+  | 'SECURITY_PANEL';
+
+/**
+ * Resolves the effective commit scope for the designer's primary Save button.
+ *
+ * When global Search (`isSearching`) is active, controls from BOTH the appearance tabs
+ * and the security/clinical panel are rendered simultaneously without changing `activeStep`.
+ * Similarly, quick presets or cards inside Security Panel can touch both scopes.
+ * Always routing to `'all'` when both scopes have edits — and to whichever scope actually
+ * has unsaved edits when only one is dirty — guarantees clicking Save commits every visible
+ * change and clears `isAnyDirty` cleanly before leaving the designer.
+ */
+export function resolveDesignerPrimaryCommitScope(params: {
+  activeStep: DesignerStepKey;
+  isSearching: boolean;
+  isAppearanceDirty: boolean;
+  isSecurityDirty: boolean;
+}): DesignerCommitScope {
+  const { activeStep, isSearching, isAppearanceDirty, isSecurityDirty } = params;
+  if (isAppearanceDirty && isSecurityDirty) {
+    return 'all';
+  }
+  if (isSearching) {
+    if (isSecurityDirty) return 'security';
+    if (isAppearanceDirty) return 'appearance';
+  }
+  if (isSecurityDirty && !isAppearanceDirty) return 'security';
+  if (isAppearanceDirty && !isSecurityDirty) return 'appearance';
+  return activeStep === 'SECURITY_PANEL' ? 'security' : 'appearance';
+}
+
 /**
  * Computes a minimal patch containing ONLY fields modified between baseline and draft.
  * Scope 'appearance' excludes security/clinical settings; scope 'security' includes only security/clinical settings.
@@ -1030,7 +1067,7 @@ export interface SettingsDiffResult {
 export function computeDesignerSettingsDiff(
   baseline: DesignerSnapshot,
   draft: DesignerSnapshot,
-  scope: 'appearance' | 'security' | 'all' = 'all'
+  scope: DesignerCommitScope = 'all'
 ): SettingsDiffResult {
   const basePayload = snapshotToSettingsPayload(baseline);
   const draftPayload = snapshotToSettingsPayload(draft);

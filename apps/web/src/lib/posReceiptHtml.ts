@@ -91,12 +91,93 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
   const paperWidth = cfg.posReceiptPaperWidth;
   const paperWidthMm = paperWidth === '58mm' ? 58 : 80;
   const printableWidthMm = cfg.posReceiptPrintableWidthMm;
+  const offsetXMm = cfg.posReceiptOffsetXMm;
+  const topMarginMm = cfg.posReceiptTopMarginMm;
+  const sidePadMm = cfg.posReceiptSidePaddingMm;
+  const alignment = cfg.posReceiptAlignment;
   const feedExtraMm = cfg.posReceiptFeedExtraMm;
   const fontScale = cfg.posReceiptFontScale;
+  const density = cfg.posReceiptDensity;
+  const boldMode = cfg.posReceiptBoldMode;
+  const barcodeSize = cfg.posReceiptBarcodeSize;
+  const qrSize = cfg.posReceiptQrSize;
   const isNarrow = paperWidth === '58mm' || printableWidthMm <= 56;
-  const sidePadMm = isNarrow ? 1.0 : 1.5;
 
   const baseFontPx = Math.round((isNarrow ? 10.5 : 12) * (fontScale / 100) * 10) / 10;
+  const lineHeightVal = density === 'COMPACT' ? 1.2 : density === 'RELAXED' ? 1.52 : 1.35;
+  const tableCellPadY = density === 'COMPACT' ? '1.5px' : density === 'RELAXED' ? '5px' : '3px';
+  const sectionGapPx = density === 'COMPACT' ? '3px' : density === 'RELAXED' ? '7px' : '5px';
+  const dividerMarginCss = density === 'COMPACT' ? '3px 0' : density === 'RELAXED' ? '7px 0' : '5px 0';
+  const baseFontWeight = boldMode ? 800 : 600;
+  const itemFontWeight = boldMode ? 900 : 700;
+  const dividerThickness = boldMode ? '2px' : '1.5px';
+  const rowBorderCss = boldMode ? '1.2px dashed #000000' : '1px dotted #000000';
+
+  const printMarginCss =
+    alignment === 'CENTER'
+      ? 'margin: 0 auto !important;'
+      : offsetXMm > 0
+        ? `margin: 0 0 0 ${offsetXMm}mm !important;`
+        : 'margin: 0 !important;';
+  const embedMarginCss =
+    alignment === 'CENTER'
+      ? 'margin: 0 auto;'
+      : offsetXMm > 0
+        ? `margin: 0 0 0 ${offsetXMm}mm;`
+        : 'margin: 0;';
+  const offsetTransformPrintCss =
+    alignment === 'CENTER'
+      ? offsetXMm !== 0
+        ? `transform: translateX(${offsetXMm}mm) !important;`
+        : ''
+      : offsetXMm < 0
+        ? `transform: translateX(${offsetXMm}mm) !important;`
+        : '';
+  const offsetTransformEmbedCss =
+    alignment === 'CENTER'
+      ? offsetXMm !== 0
+        ? `transform: translateX(${offsetXMm}mm);`
+        : ''
+      : offsetXMm < 0
+        ? `transform: translateX(${offsetXMm}mm);`
+        : '';
+
+  const barcodeSvgHeightPx =
+    barcodeSize === 'COMPACT'
+      ? isNarrow
+        ? 24
+        : 28
+      : barcodeSize === 'TALL'
+        ? isNarrow
+          ? 46
+          : 56
+        : isNarrow
+          ? 34
+          : 42;
+  const barcodeCssHeightMm =
+    barcodeSize === 'COMPACT'
+      ? isNarrow
+        ? '6.5mm'
+        : '7.5mm'
+      : barcodeSize === 'TALL'
+        ? isNarrow
+          ? '13mm'
+          : '15.5mm'
+        : isNarrow
+          ? '9.5mm'
+          : '11.5mm';
+  const qrSizePx =
+    qrSize === 'SMALL'
+      ? isNarrow
+        ? 64
+        : 74
+      : qrSize === 'LARGE'
+        ? isNarrow
+          ? 116
+          : 144
+        : isNarrow
+          ? 92
+          : 112;
 
   const isEmbedded = Boolean(params.isEmbedded);
   const isPreviewFrame = Boolean(params.isPreviewFrame);
@@ -146,9 +227,16 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
   const safeSampleNumber = escapeHtml(sampleNumberText);
   const safeDateTime = escapeHtml(dateTimeText);
   const safePatientName = escapeHtml(patientName);
+  const safePatientPhone = escapeHtml(toEnglishDigits(String(patient.phone || '').trim()));
   const safeAgeGender = escapeHtml(ageGenderText);
   const safeDoctorName = escapeHtml(doctorName);
   const safeCashierName = escapeHtml(cashierName);
+  const receiptTitleText = cfg.posReceiptTitle
+    ? toEnglishDigits(cfg.posReceiptTitle)
+    : isNarrow
+      ? 'فاتورة فحوصات'
+      : 'وصل استلام وفاتورة فحوصات';
+  const safeReceiptTitle = escapeHtml(receiptTitleText);
   const safeHeaderNote = cfg.posReceiptHeaderNote
     ? escapeMultilineHtml(toEnglishDigits(cfg.posReceiptHeaderNote))
     : '';
@@ -156,6 +244,10 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
     ? escapeMultilineHtml(toEnglishDigits(cfg.posReceiptFooterText))
     : '';
 
+  const showLabContact = cfg.posReceiptShowLabContact;
+  const showPatientPhone = cfg.posReceiptShowPatientPhone && safePatientPhone.length > 0;
+  const showTestIndex = cfg.posReceiptShowTestIndex;
+  const showSignatureLine = cfg.posReceiptShowSignatureLine;
   const showBarcode = cfg.posReceiptShowBarcode;
   const showQr = cfg.posReceiptShowQr;
   const showDoctor = cfg.posReceiptShowDoctor && doctorName.length > 0;
@@ -165,7 +257,7 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
   const isTotalOnly = cfg.posReceiptPriceMode === 'TOTAL_ONLY';
 
   const barcodeSvg = showBarcode
-    ? generateRealCode128Svg(sampleNumberText, isNarrow ? 34 : 42, {
+    ? generateRealCode128Svg(sampleNumberText, barcodeSvgHeightPx, {
         moduleWidth: isNarrow ? 1.12 : 1.35,
         quietZoneModules: 10,
         fill: '#000000',
@@ -191,7 +283,7 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
       baseUrl: params.baseUrl || settings.serverBaseUrl || 'http://127.0.0.1:8080',
       verifyToken,
     });
-    qrSvg = generateRealQrSvg(qrPayload, isNarrow ? 92 : 112, '#000000');
+    qrSvg = generateRealQrSvg(qrPayload, qrSizePx, '#000000');
   }
 
   const testsCount = tests.length;
@@ -230,7 +322,7 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
                     return `
             <tr>
               <td class="col-test">
-                <span class="test-idx ltr-num" dir="ltr">${escapeHtml(toEnglishDigits(idx + 1))}.</span>
+                ${showTestIndex ? `<span class="test-idx ltr-num" dir="ltr">${escapeHtml(toEnglishDigits(idx + 1))}.</span>` : ''}
                 <span class="test-name" dir="auto">${escapeHtml(toEnglishDigits(t.name))}</span>
               </td>
               <td class="col-price ltr-num" dir="ltr">${escapeHtml(priceText)}</td>
@@ -298,14 +390,21 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
       margin: 0;
       padding: 0;
       background: #ffffff;
-      width: ${paperWidthMm}mm;
+      width: 100%;
+      direction: ltr;
+      text-align: left;
     }
     .receipt-stage {
+      display: block;
       margin: 0;
       padding: 0;
-      width: ${paperWidthMm}mm;
+      width: 100%;
+      direction: ltr;
+      text-align: left;
     }
     .thermal-receipt-root {
+      ${embedMarginCss}
+      ${offsetTransformEmbedCss}
       border: none;
       box-shadow: none;
     }`
@@ -315,12 +414,16 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
       margin: 0;
       padding: 8px 4px 12px;
       background: #e2e8f0;
+      direction: ltr;
+      text-align: left;
     }
     .receipt-stage {
       display: flex;
       justify-content: center;
+      direction: ltr;
     }
     .thermal-receipt-root {
+      margin: 0 auto;
       border: 1px dashed #475569;
       box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
     }`
@@ -329,13 +432,17 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
       margin: 0;
       padding: 0;
       background: #e2e8f0;
+      direction: ltr;
+      text-align: left;
     }
     .receipt-stage {
       display: flex;
       justify-content: center;
       padding: 14px 8px 24px;
+      direction: ltr;
     }
     .thermal-receipt-root {
+      margin: 0 auto;
       border: 1px solid #94a3b8;
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
     }`;
@@ -348,7 +455,7 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
   <title>فاتورة حرارية #${safeSampleNumber} - ${safePatientName}</title>
   <style>
     @page {
-      size: ${paperWidthMm}mm auto;
+      size: auto;
       margin: 0;
     }
     * {
@@ -360,8 +467,6 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
     html, body {
       color: #000000;
       font-family: 'Segoe UI', Tahoma, Arial, 'Noto Sans Arabic', sans-serif;
-      direction: rtl;
-      text-align: right;
     }
     ${bodyScreenCss}
 
@@ -372,6 +477,8 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
       position: sticky;
       top: 0;
       z-index: 100;
+      direction: rtl;
+      text-align: right;
       background: #0f172a;
       color: #ffffff;
       padding: 9px 14px;
@@ -416,12 +523,12 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
       width: ${printableWidthMm}mm;
       max-width: ${printableWidthMm}mm;
       margin: 0 auto;
-      padding: 2mm ${sidePadMm}mm ${feedExtraMm}mm ${sidePadMm}mm;
+      padding: ${topMarginMm}mm ${sidePadMm}mm ${feedExtraMm}mm ${sidePadMm}mm;
       background: #ffffff;
       color: #000000;
       font-size: ${baseFontPx}px;
-      line-height: 1.35;
-      font-weight: 600;
+      line-height: ${lineHeightVal};
+      font-weight: ${baseFontWeight};
       direction: rtl;
       text-align: right;
       overflow-wrap: break-word;
@@ -498,13 +605,13 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
 
     .divider-dashed {
       border: 0;
-      border-top: 1.5px dashed #000000;
-      margin: 5px 0;
+      border-top: ${dividerThickness} dashed #000000;
+      margin: ${dividerMarginCss};
     }
     .divider-solid {
       border: 0;
-      border-top: 1.5px solid #000000;
-      margin: 5px 0;
+      border-top: ${dividerThickness} solid #000000;
+      margin: ${dividerMarginCss};
     }
 
     .receipt-id-strip {
@@ -566,15 +673,15 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
       font-size: 0.9em;
     }
     .tests-table th {
-      padding: 3px 2px;
-      border-bottom: 1.5px solid #000000;
+      padding: ${tableCellPadY} 2px;
+      border-bottom: ${dividerThickness} solid #000000;
       font-weight: 900;
       color: #000000;
       font-size: 0.92em;
     }
     .tests-table td {
-      padding: 3px 2px;
-      border-bottom: 1px dotted #000000;
+      padding: ${tableCellPadY} 2px;
+      border-bottom: ${rowBorderCss};
       vertical-align: top;
       color: #000000;
     }
@@ -583,21 +690,21 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
     }
     .col-test {
       text-align: right;
-      font-weight: 700;
+      font-weight: ${itemFontWeight};
       padding-left: 4px;
     }
     .col-price {
       text-align: left;
-      font-weight: 800;
+      font-weight: ${boldMode ? 900 : 800};
       white-space: nowrap;
       width: 1%;
     }
     .test-idx {
-      font-weight: 800;
+      font-weight: ${boldMode ? 900 : 800};
       margin-left: 2px;
     }
     .test-name {
-      font-weight: 700;
+      font-weight: ${itemFontWeight};
     }
     .empty-tests {
       text-align: center;
@@ -679,8 +786,8 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
     }
 
     .barcode-section {
-      margin-top: 7px;
-      padding-top: 5px;
+      margin-top: ${sectionGapPx};
+      padding-top: ${sectionGapPx};
       border-top: 1px dashed #000000;
       text-align: center;
     }
@@ -693,7 +800,7 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
     .barcode-svg-wrap svg {
       width: 100% !important;
       max-width: ${isNarrow ? '44mm' : '64mm'} !important;
-      height: ${isNarrow ? '9.5mm' : '11.5mm'} !important;
+      height: ${barcodeCssHeightMm} !important;
       display: block;
       margin: 0 auto;
     }
@@ -706,8 +813,8 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
     }
 
     .qr-section {
-      margin-top: 7px;
-      padding-top: 5px;
+      margin-top: ${sectionGapPx};
+      padding-top: ${sectionGapPx};
       border-top: 1px dashed #000000;
       display: flex;
       flex-direction: column;
@@ -728,20 +835,42 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
       line-height: 1.25;
     }
 
+    .signature-section {
+      margin-top: ${sectionGapPx};
+      padding-top: ${sectionGapPx};
+      border-top: 1px dashed #000000;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 8px;
+      font-size: 0.82em;
+      font-weight: 800;
+      color: #000000;
+    }
+    .signature-box {
+      flex: 1;
+      text-align: center;
+    }
+    .signature-line {
+      height: 14px;
+      border-bottom: 1px dotted #000000;
+      margin-bottom: 2px;
+    }
+
     .receipt-footer {
-      margin-top: 7px;
-      padding-top: 5px;
-      border-top: 1.5px dashed #000000;
+      margin-top: ${sectionGapPx};
+      padding-top: ${sectionGapPx};
+      border-top: ${dividerThickness} dashed #000000;
       text-align: center;
       font-size: 0.84em;
-      font-weight: 800;
-      line-height: 1.35;
+      font-weight: ${boldMode ? 900 : 800};
+      line-height: ${lineHeightVal};
       color: #000000;
     }
 
     @media print {
       @page {
-        size: ${paperWidthMm}mm auto;
+        size: auto;
         margin: 0;
       }
       ${!isEmbedded ? '.print-actions-bar { display: none !important; }' : ''}
@@ -749,19 +878,26 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
         margin: 0 !important;
         padding: 0 !important;
         background: #ffffff !important;
-        width: ${paperWidthMm}mm !important;
+        width: 100% !important;
+        direction: ltr !important;
+        text-align: left !important;
       }
       .receipt-stage {
         display: block !important;
         margin: 0 !important;
         padding: 0 !important;
-        width: ${paperWidthMm}mm !important;
+        width: 100% !important;
+        direction: ltr !important;
+        text-align: left !important;
       }
       .thermal-receipt-root {
         width: ${printableWidthMm}mm !important;
         max-width: ${printableWidthMm}mm !important;
-        margin: 0 auto !important;
-        padding: 2mm ${sidePadMm}mm ${feedExtraMm}mm ${sidePadMm}mm !important;
+        ${printMarginCss}
+        ${offsetTransformPrintCss}
+        padding: ${topMarginMm}mm ${sidePadMm}mm ${feedExtraMm}mm ${sidePadMm}mm !important;
+        direction: rtl !important;
+        text-align: right !important;
         border: none !important;
         box-shadow: none !important;
         background: #ffffff !important;
@@ -799,15 +935,15 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
 
       <div class="receipt-header">
         <h1 class="lab-name">${safeLabName}</h1>
-        ${safeAddress ? `<div class="lab-contact-line">${safeAddress}</div>` : ''}
-        ${safePhone ? `<div class="lab-contact-line">هاتف: <span class="ltr-num" dir="ltr">${safePhone}</span></div>` : ''}
+        ${showLabContact && safeAddress ? `<div class="lab-contact-line">${safeAddress}</div>` : ''}
+        ${showLabContact && safePhone ? `<div class="lab-contact-line">هاتف: <span class="ltr-num" dir="ltr">${safePhone}</span></div>` : ''}
         ${safeHeaderNote ? `<div class="header-note-box">${safeHeaderNote}</div>` : ''}
       </div>
 
       <div class="divider-dashed"></div>
 
       <div class="receipt-id-strip">
-        <span class="receipt-doc-title">${isNarrow ? 'فاتورة فحوصات' : 'وصل استلام وفاتورة فحوصات'}</span>
+        <span class="receipt-doc-title">${safeReceiptTitle}</span>
         <span class="sample-num-badge ltr-num" dir="ltr">#${safeSampleNumber}</span>
       </div>
 
@@ -820,6 +956,15 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
           <span class="meta-label">المريض:</span>
           <span class="meta-value meta-patient-name">${safePatientName}</span>
         </div>
+        ${
+          showPatientPhone
+            ? `
+        <div class="meta-row">
+          <span class="meta-label">الهاتف:</span>
+          <span class="meta-value ltr-num" dir="ltr">${safePatientPhone}</span>
+        </div>`
+            : ''
+        }
         ${
           showAgeGender
             ? `
@@ -871,6 +1016,22 @@ export function renderPosThermalReceiptHtml(params: RenderPosThermalReceiptParam
       <div class="qr-section">
         <div class="qr-svg-wrap">${qrSvg}</div>
         <div class="qr-caption">امسح الرمز لاستلام/التحقق من النتيجة</div>
+      </div>`
+          : ''
+      }
+
+      ${
+        showSignatureLine
+          ? `
+      <div class="signature-section">
+        <div class="signature-box">
+          <div class="signature-line"></div>
+          <div>توقيع المستلم</div>
+        </div>
+        <div class="signature-box">
+          <div class="signature-line"></div>
+          <div>ختم / توقيع المختبر</div>
+        </div>
       </div>`
           : ''
       }

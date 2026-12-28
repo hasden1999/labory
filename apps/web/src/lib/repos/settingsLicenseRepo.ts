@@ -20,6 +20,14 @@ import {
   sanitizePosReceiptSettingsInPlace,
 } from '../posReceiptConfig';
 import {
+  DEFAULT_BARCODE_ADVANCED_CONFIG,
+  sanitizeBarcodeAdvancedSettingsInPlace,
+} from '../barcodeConfig';
+import {
+  DEFAULT_PAIRED_DEVICE_ROLE,
+  normalizePairedDeviceRole,
+} from '../lanDeviceRoles';
+import {
   type LabSupervisor,
   normalizeSupervisorsList,
   resolveLabSupervisors,
@@ -70,6 +78,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   whatsappNumber: '',
   whatsappAutoSendEnabled: false,
   autoUpdateEnabled: true,
+  defaultLanDeviceRole: DEFAULT_PAIRED_DEVICE_ROLE,
   lockReportsAfterPrint: false,
   currency: 'د.ع',
   address: '',
@@ -202,6 +211,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   barcodeOffsetXMm: 0,
   barcodeOffsetYMm: 0,
   barcodePrintScale: 100,
+  ...DEFAULT_BARCODE_ADVANCED_CONFIG,
   barcodeShowLabName: true,
   barcodeShowAgeSex: true,
   barcodeShowTime: true,
@@ -422,6 +432,10 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
   base.hiddenQuickBundles = normalizeHiddenQuickBundles(base.hiddenQuickBundles);
   base.customAntibiotics = normalizeCustomAntibiotics(base.customAntibiotics);
   base.settingsRevision = normalizeSettingsRevision(base.settingsRevision);
+  base.defaultLanDeviceRole = normalizePairedDeviceRole(
+    base.defaultLanDeviceRole,
+    DEFAULT_PAIRED_DEVICE_ROLE
+  );
   base.lockReportsAfterPrint = base.lockReportsAfterPrint === true;
   base.enableCbcDiagnosticReport = base.enableCbcDiagnosticReport === true;
   base.showManualCbcHistograms = base.showManualCbcHistograms === true;
@@ -430,6 +444,7 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
     base.sfaReportTemplate === 'CLASSIC_2PAGE' ? 'CLASSIC_2PAGE' : 'ADVANCED_3PAGE';
   sanitizePrintDesignExtensionsInPlace(base);
   sanitizePosReceiptSettingsInPlace(base);
+  sanitizeBarcodeAdvancedSettingsInPlace(base);
   base.cbcConfig = isPlainRecord(base.cbcConfig) ? base.cbcConfig : undefined;
   base.specializedFormRanges = sanitizeSpecializedFormRanges(base.specializedFormRanges);
   base.printerPrefs = isPlainRecord(base.printerPrefs) ? base.printerPrefs : undefined;
@@ -750,6 +765,9 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         if (sanitizedPatch.watermarkEnabled !== undefined && sanitizedPatch.enableWatermark === undefined) {
           sanitizedPatch.enableWatermark = Boolean(sanitizedPatch.watermarkEnabled);
         }
+        if (sanitizedPatch.enableWatermark !== undefined) {
+          sanitizedPatch.watermarkEnabled = Boolean(sanitizedPatch.enableWatermark);
+        }
 
         if (favoriteTestOp && (favoriteTestOp.action === 'add' || favoriteTestOp.action === 'remove')) {
           const targetId = String(favoriteTestOp.testId ?? '').trim();
@@ -877,6 +895,11 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         merged.printerPrefs = isPlainRecord(merged.printerPrefs) ? merged.printerPrefs : undefined;
         sanitizePrintDesignExtensionsInPlace(merged);
         sanitizePosReceiptSettingsInPlace(merged);
+        sanitizeBarcodeAdvancedSettingsInPlace(merged);
+        merged.defaultLanDeviceRole = normalizePairedDeviceRole(
+          merged.defaultLanDeviceRole,
+          DEFAULT_PAIRED_DEVICE_ROLE
+        );
         if (Object.prototype.hasOwnProperty.call(sanitizedPatch, 'tubeSectionRules')) {
           merged.tubeSectionRules = sanitizeTubeSectionRules(sanitizedPatch.tubeSectionRules);
         } else if (merged.tubeSectionRules !== undefined) {

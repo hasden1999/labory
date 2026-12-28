@@ -12,6 +12,8 @@ export interface DirectPrintOptions {
   pageSizeMm?: { width: number; height: number };
   deviceName?: string;
   isBarcode?: boolean;
+  barcodeDriverMode?: 'AUTO_EXACT' | 'FORCE_LANDSCAPE' | 'USE_DRIVER_DEFAULTS';
+  barcodeRotationDeg?: 0 | 90 | 180 | 270;
   isThermalReceipt?: boolean;
   thermalWidthMm?: 80 | 58;
   copies?: number;
@@ -232,8 +234,22 @@ export async function printUrlDirectly(
     }
 
     if (isBarcode && options.pageSizeMm) {
-      urlObj.searchParams.set('widthMm', String(options.pageSizeMm.width));
-      urlObj.searchParams.set('heightMm', String(options.pageSizeMm.height));
+      if (!urlObj.searchParams.has('widthMm')) {
+        urlObj.searchParams.set('widthMm', String(options.pageSizeMm.width));
+      }
+      if (!urlObj.searchParams.has('heightMm')) {
+        urlObj.searchParams.set('heightMm', String(options.pageSizeMm.height));
+      }
+    }
+    if (isBarcode && options.barcodeDriverMode && options.barcodeDriverMode !== 'AUTO_EXACT') {
+      if (!urlObj.searchParams.has('driverMode')) {
+        urlObj.searchParams.set('driverMode', options.barcodeDriverMode);
+      }
+    }
+    if (isBarcode && options.barcodeRotationDeg) {
+      if (!urlObj.searchParams.has('rotation')) {
+        urlObj.searchParams.set('rotation', String(options.barcodeRotationDeg));
+      }
     }
 
     // Prevent double-counting printCount when we explicitly call /mark-printed after confirmed dispatch
@@ -249,6 +265,13 @@ export async function printUrlDirectly(
     const desktop = (window as any).electronDesktop;
     if (desktop && typeof desktop.printDocument === 'function') {
       const fullUrl = window.location.origin + finalPath;
+      let storedDeviceToken = '';
+      try {
+        const rawTok = window.localStorage.getItem('labryo_device_token');
+        if (rawTok && /^lab_[0-9a-f]{48}$/.test(rawTok.trim())) {
+          storedDeviceToken = rawTok.trim();
+        }
+      } catch {}
       const printPayload = isThermalReceipt
         ? {
             silent: options.silent ?? true,
@@ -257,12 +280,20 @@ export async function printUrlDirectly(
             copies: options.copies,
             feedExtraMm: options.feedExtraMm,
             deviceName: options.deviceName || '',
+            ...(storedDeviceToken ? { deviceToken: storedDeviceToken } : {}),
           }
         : {
             silent: options.silent ?? true,
             paperSize: resolvedPaperSize,
             ...(options.pageSizeMm ? { pageSizeMm: options.pageSizeMm } : {}),
+            ...(isBarcode && options.barcodeDriverMode
+              ? { barcodeDriverMode: options.barcodeDriverMode }
+              : {}),
+            ...(isBarcode && options.barcodeRotationDeg !== undefined
+              ? { barcodeRotationDeg: options.barcodeRotationDeg }
+              : {}),
             deviceName: options.deviceName || '',
+            ...(storedDeviceToken ? { deviceToken: storedDeviceToken } : {}),
           };
       const res = await desktop.printDocument(fullUrl, printPayload);
       if (res && res.success) {

@@ -6,12 +6,20 @@ import {
   rejectPairingRequest,
   revokeDevice,
   setDeviceBlocked,
+  setDeviceRole,
   recordDevicePing,
   isDeviceTokenActive,
   verifyInternalTokenCheckProof,
   sanitizePairedDevice,
   PairedDevice,
 } from '@/lib/networkDeviceManager';
+import {
+  DEFAULT_PAIRED_DEVICE_ROLE,
+  VALID_PAIRED_DEVICE_ROLES,
+  normalizePairedDeviceRole,
+} from '@/lib/lanDeviceRoles';
+import { getSettingsSql, recordAuditLogSql } from '@/lib/repos';
+import { withAuditActor } from '@/lib/auditContext';
 import { isStrictLoopbackAccessRequest } from '@/lib/backupSecurity';
 import { enforceApiRbac, ROLE_GROUPS } from '@/lib/rbacPolicy';
 import { safeApiErrorResponse } from '@/lib/safeApiError';
@@ -153,11 +161,66 @@ export async function POST(req: NextRequest) {
 
     if (action === 'approve') {
       if (!requestId) return NextResponse.json({ success: false, error: 'requestId مطلوب' }, { status: 400 });
-      const allowedRoles = new Set(['ADMIN', 'OPERATOR', 'RECEPTION', 'TECHNICIAN', 'VIEWER']);
-      const safeRole: PairedDevice['role'] = allowedRoles.has(role) ? role : 'OPERATOR';
+      const allowedRoles = new Set<string>(VALID_PAIRED_DEVICE_ROLES);
+      const rawRoleUpper = typeof role === 'string' ? role.trim().toUpperCase() : '';
+      let safeRole: PairedDevice['role'];
+      if (rawRoleUpper === 'OWNER' || rawRoleUpper === 'FULL' || rawRoleUpper === 'FULL_ACCESS') {
+        safeRole = 'ADMIN';
+      } else if (allowedRoles.has(rawRoleUpper)) {
+        safeRole = rawRoleUpper as PairedDevice['role'];
+      } else {
+        const settings = await getSettingsSql().catch(() => null);
+        safeRole = normalizePairedDeviceRole(settings?.defaultLanDeviceRole, DEFAULT_PAIRED_DEVICE_ROLE);
+      }
       const device = approvePairingRequest(requestId, safeRole);
       if (!device) return NextResponse.json({ success: false, error: 'تعذر العثور على الطلب أو انتهت صلاحيته' }, { status: 404 });
+      await withAuditActor(req, () =>
+        recordAuditLogSql({
+          action: 'CREATE',
+          entity: 'NETWORK_DEVICE',
+          entityId: device.id,
+          details: {
+            summary: `اعتماد اقتران جهاز فرعي "${device.name}" بصلاحية (${device.role})`,
+            deviceName: device.name,
+            deviceIp: device.ip,
+            role: device.role,
+          },
+        })
+      ).catch(() => {});
       return NextResponse.json({ success: true, device: sanitizePairedDevice(device) });
+    }
+
+    if (action === 'set_role') {
+      if (!deviceId) return NextResponse.json({ success: false, error: 'deviceId مطلوب' }, { status: 400 });
+      const allowedRoles = new Set<string>(VALID_PAIRED_DEVICE_ROLES);
+      const rawRoleUpper = typeof role === 'string' ? role.trim().toUpperCase() : '';
+      const isValidRole =
+        rawRoleUpper === 'OWNER' ||
+        rawRoleUpper === 'FULL' ||
+        rawRoleUpper === 'FULL_ACCESS' ||
+        allowedRoles.has(rawRoleUpper);
+      if (!isValidRole) {
+        return NextResponse.json({ success: false, error: 'صلاحية الجهاز غير صالحة' }, { status: 400 });
+      }
+      const safeRole = normalizePairedDeviceRole(rawRoleUpper, DEFAULT_PAIRED_DEVICE_ROLE);
+      const result = setDeviceRole(deviceId, safeRole);
+      if (!result) {
+        return NextResponse.json({ success: false, error: 'الجهاز غير موجود' }, { status: 404 });
+      }
+      await withAuditActor(req, () =>
+        recordAuditLogSql({
+          action: 'UPDATE',
+          entity: 'NETWORK_DEVICE',
+          entityId: result.updated.id,
+          details: {
+            summary: `تعديل صلاحية الجهاز "${result.updated.name}" من (${result.previousRole}) إلى (${result.updated.role})`,
+            deviceName: result.updated.name,
+            oldData: { role: result.previousRole },
+            newData: { role: result.updated.role },
+          },
+        })
+      ).catch(() => {});
+      return NextResponse.json({ success: true, device: sanitizePairedDevice(result.updated) });
     }
 
     if (action === 'reject') {

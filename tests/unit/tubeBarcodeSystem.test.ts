@@ -652,6 +652,184 @@ async function runTests() {
       assert.ok(shiftedDownHtml.includes('padding: 2.5mm 0.3mm 0.9mm 3.5mm;'), 'positive X=+2, Y=+1.5 must shift padding DOWN/RIGHT');
       assert.ok(shiftedDownHtml.includes('scale(0.95)'), 'query scale=95 must apply scale(0.95)');
     });
+
+    await check('Extended universal barcode printer settings: presets, rotation geometry, driver modes, per-workstation override & analyzer readability', async () => {
+      const { updateSettingsSql, getSettingsSql } = await import('../../apps/web/src/lib/repos');
+      const {
+        BARCODE_PRINTER_QUICK_PRESETS,
+        applyBarcodeQueryOverrides,
+        formatBarcodeTimestamp,
+        formatBarcodeTubeTag,
+        readBarcodeAdvancedConfig,
+        resolveBarcodePhysicalGeometry,
+        resolveEffectiveBarcodeProfile,
+      } = await import('../../apps/web/src/lib/barcodeConfig');
+      const { GET: getTestLabel } = await import('../../apps/web/src/app/api/barcode/test-label/route');
+      const { GET: getSampleBarcode } = await import('../../apps/web/src/app/api/samples/[id]/barcode/route');
+
+      // 1. Extended presets & custom bounds (20..110mm x 15..110mm)
+      assert.deepEqual(resolveBarcodeLabelDimensions({ barcodeLabelSize: '30x20' }), {
+        preset: '30x20',
+        widthMm: 30,
+        heightMm: 20,
+      });
+      assert.deepEqual(resolveBarcodeLabelDimensions({ barcodeLabelSize: '25x50' }), {
+        preset: '25x50',
+        widthMm: 25,
+        heightMm: 50,
+      });
+      assert.deepEqual(
+        resolveBarcodeLabelDimensions({
+          barcodeLabelSize: 'custom',
+          barcodeLabelWidthMm: 22,
+          barcodeLabelHeightMm: 95,
+        }),
+        { preset: 'custom', widthMm: 22, heightMm: 95 }
+      );
+      assert.ok(BARCODE_PRINTER_QUICK_PRESETS.length >= 5, 'Must expose quick printer/analyzer presets');
+
+      // 2. Physical rotation geometry across wide & vertical rolls
+      assert.deepEqual(resolveBarcodePhysicalGeometry(50, 25, 0), {
+        pageWidthMm: 50,
+        pageHeightMm: 25,
+        contentWidthMm: 50,
+        contentHeightMm: 25,
+        isQuarterTurn: false,
+      });
+      assert.deepEqual(resolveBarcodePhysicalGeometry(50, 25, 90), {
+        pageWidthMm: 25,
+        pageHeightMm: 50,
+        contentWidthMm: 50,
+        contentHeightMm: 25,
+        isQuarterTurn: true,
+      });
+      assert.deepEqual(resolveBarcodePhysicalGeometry(25, 50, 90), {
+        pageWidthMm: 25,
+        pageHeightMm: 50,
+        contentWidthMm: 50,
+        contentHeightMm: 25,
+        isQuarterTurn: true,
+      });
+      assert.deepEqual(resolveBarcodePhysicalGeometry(50, 25, 180), {
+        pageWidthMm: 50,
+        pageHeightMm: 25,
+        contentWidthMm: 50,
+        contentHeightMm: 25,
+        isQuarterTurn: false,
+      });
+
+      // 3. Tube tag language & timestamp formatting helpers
+      assert.equal(formatBarcodeTubeTag('بنفسجي EDTA', 'EDTA', 'EDTA Tube', 'EN'), 'EDTA');
+      assert.equal(formatBarcodeTubeTag('بنفسجي', 'EDTA', 'EDTA Tube', 'BOTH'), 'بنفسجي · EDTA');
+      assert.equal(formatBarcodeTimestamp('28/12/26', '22:15', 'DATE_ONLY'), '28/12/26');
+      assert.equal(formatBarcodeTimestamp('28/12/26', '22:15', 'TIME_ONLY'), '22:15');
+      assert.equal(formatBarcodeTimestamp('28/12/26', '22:15', 'NONE'), '');
+
+      // 4. SQLite persistence, clamping & per-workstation override isolation
+      await updateSettingsSql({
+        barcodeLabelSize: '50x25',
+        barcodeLabelWidthMm: 50,
+        barcodeLabelHeightMm: 25,
+        barcodeOffsetXMm: 0,
+        barcodeOffsetYMm: 0,
+        barcodePrintScale: 100,
+        barcodeRotationDeg: 90,
+        barcodeDriverMode: 'USE_DRIVER_DEFAULTS',
+        barcodePrintMode: 'SYSTEM_DIALOG',
+        barcodeLayoutStyle: 'ANALYZER_FIRST',
+        barcodeBarHeightMode: 'TALL',
+        barcodeQuietZoneMode: 'WIDE',
+        barcodeHighContrast: true,
+        barcodeFontScale: 135, // clamps to 120
+        barcodeShowHumanText: false,
+        barcodeTubeTagLang: 'EN',
+        barcodeTimeFormat: 'DATE_ONLY',
+        printerPrefs: {
+          'ws-phleb-2': {
+            barcodePrinterName: 'LABEL 8',
+            barcodeLocalOverrideEnabled: true,
+            barcodeLabelSize: '40x30',
+            barcodeRotationDeg: 270,
+            barcodeDriverMode: 'FORCE_LANDSCAPE',
+            barcodePrintMode: 'SILENT',
+            barcodeOffsetXMm: 1.5,
+            barcodeOffsetYMm: -1,
+            barcodePrintScale: 90,
+          },
+        },
+      } as any);
+
+      const persisted = await getSettingsSql();
+      assert.equal(persisted.barcodeRotationDeg, 90);
+      assert.equal(persisted.barcodeDriverMode, 'USE_DRIVER_DEFAULTS');
+      assert.equal(persisted.barcodePrintMode, 'SYSTEM_DIALOG');
+      assert.equal(persisted.barcodeLayoutStyle, 'ANALYZER_FIRST');
+      assert.equal(persisted.barcodeBarHeightMode, 'TALL');
+      assert.equal(persisted.barcodeQuietZoneMode, 'WIDE');
+      assert.equal(persisted.barcodeHighContrast, true);
+      assert.equal(persisted.barcodeFontScale, 120);
+      assert.equal(persisted.barcodeShowHumanText, false);
+      assert.equal(persisted.barcodeTubeTagLang, 'EN');
+      assert.equal(persisted.barcodeTimeFormat, 'DATE_ONLY');
+      assert.equal(persisted.barcodeShowTime, true);
+
+      // Workstation ws-phleb-2 gets local override; ws-reception-1 keeps global lab settings
+      const localEff = resolveEffectiveBarcodeProfile(persisted, 'ws-phleb-2');
+      assert.equal(localEff.barcodePrinterName, 'LABEL 8');
+      assert.equal(localEff.barcodeLocalOverrideEnabled, true);
+      assert.equal(localEff.barcodeLabelWidthMm, 40);
+      assert.equal(localEff.barcodeLabelHeightMm, 30);
+      assert.equal(localEff.barcodeRotationDeg, 270);
+      assert.equal(localEff.barcodeDriverMode, 'FORCE_LANDSCAPE');
+      assert.equal(localEff.barcodePrintMode, 'SILENT');
+      assert.equal(localEff.barcodeOffsetXMm, 1.5);
+      assert.equal(localEff.barcodePrintScale, 90);
+
+      const globalEff = resolveEffectiveBarcodeProfile(persisted, 'ws-reception-1');
+      assert.equal(globalEff.barcodeLocalOverrideEnabled, false);
+      assert.equal(globalEff.barcodeLabelWidthMm, 50);
+      assert.equal(globalEff.barcodeLabelHeightMm, 25);
+      assert.equal(globalEff.barcodeRotationDeg, 90);
+      assert.equal(globalEff.barcodeDriverMode, 'USE_DRIVER_DEFAULTS');
+
+      // Query overrides
+      const qOv = applyBarcodeQueryOverrides(
+        readBarcodeAdvancedConfig(persisted),
+        new URLSearchParams('rotation=180&driverMode=AUTO_EXACT&layout=LARGE_PATIENT&showHumanText=1&tubeTagLang=BOTH')
+      );
+      assert.equal(qOv.barcodeRotationDeg, 180);
+      assert.equal(qOv.barcodeDriverMode, 'AUTO_EXACT');
+      assert.equal(qOv.barcodeLayoutStyle, 'LARGE_PATIENT');
+      assert.equal(qOv.barcodeShowHumanText, true);
+      assert.equal(qOv.barcodeTubeTagLang, 'BOTH');
+
+      // 5. Real test-label & sample barcode HTML verify rotation, USE_DRIVER_DEFAULTS, ANALYZER_FIRST, EN tag & hidden text
+      const testRes = await getTestLabel(new Request('http://127.0.0.1:8080/api/barcode/test-label'));
+      assert.equal(testRes.status, 200);
+      const testHtmlAdv = await testRes.text();
+      assert.ok(testHtmlAdv.includes('@page { margin: 0; }'), 'USE_DRIVER_DEFAULTS must omit forced @page size');
+      assert.ok(testHtmlAdv.includes('rotate(90deg)'), '90° rotation must emit CSS rotate(90deg)');
+      assert.ok(testHtmlAdv.includes('<span class="tag">EDTA</span>'), 'EN tubeTagLang must render English tube tag');
+      assert.ok(!testHtmlAdv.includes('<div class="bc-txt">'), 'showHumanText=false must omit human barcode caption');
+      assert.ok(
+        testHtmlAdv.indexOf('<div class="bc">') < testHtmlAdv.indexOf('<div class="mid">'),
+        'ANALYZER_FIRST layout must render barcode above patient row'
+      );
+
+      const sampleAdvRes = await getSampleBarcode(
+        new Request(`http://127.0.0.1:8080/api/samples/${sample.id}/barcode?driverMode=AUTO_EXACT&rotation=90`),
+        { params: Promise.resolve({ id: sample.id }) }
+      );
+      assert.equal(sampleAdvRes.status, 200);
+      const sampleAdvHtml = await sampleAdvRes.text();
+      assert.ok(sampleAdvHtml.includes('@page { size: 25mm 50mm; margin: 0; }'), '90° rotation on 50x25 must swap @page to 25mm 50mm');
+      assert.ok(sampleAdvHtml.includes('rotate(90deg)'), 'sample barcode must emit rotate(90deg) wrapper');
+      assert.ok(!sampleAdvHtml.includes('<div class="barcode-text">'), 'showHumanText=false must omit barcode text on sample labels');
+      assert.ok(
+        sampleAdvHtml.indexOf('<div class="barcode-row">') < sampleAdvHtml.indexOf('<div class="patient-row">'),
+        'ANALYZER_FIRST layout must place barcode row before patient row on sample labels'
+      );
+    });
   } finally {
     process.env.DATABASE_URL = prevDbUrl;
     if (prevDataDir === undefined) delete process.env.LABRYO_DATA_DIR;

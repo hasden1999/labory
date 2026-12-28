@@ -11,6 +11,13 @@ import {
   TestTube2,
   ExternalLink,
   Loader2,
+  RotateCw,
+  RotateCcw,
+  Cpu,
+  Monitor,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   BARCODE_LABEL_PRESETS,
@@ -32,10 +39,26 @@ import {
 import {
   getDesktopPrinters,
   getWorkstationId,
-  resolveConfiguredBarcodePrinter,
   type ElectronPrinterInfo,
 } from '../../../lib/printHelper';
-import { printBarcodeTestLabel } from '../api/barcodeApi';
+import {
+  BARCODE_PRINTER_QUICK_PRESETS,
+  DEFAULT_BARCODE_ADVANCED_CONFIG,
+  formatBarcodeTubeTag,
+  formatBarcodeTimestamp,
+  resolveBarcodePhysicalGeometry,
+  resolveEffectiveBarcodeProfile,
+  type BarcodeBarHeightMode,
+  type BarcodeDriverMode,
+  type BarcodeLayoutStyle,
+  type BarcodePrinterQuickPreset,
+  type BarcodePrintMode,
+  type BarcodeQuietZoneMode,
+  type BarcodeRotationDeg,
+  type BarcodeTimeFormat,
+  type BarcodeTubeTagLang,
+} from '../../../lib/barcodeConfig';
+import { buildBarcodeTestLabelUrl, printBarcodeTestLabel } from '../api/barcodeApi';
 
 const LIVE_TUBE_SIMULATOR_TESTS: ClassifiableTestInput[] = [
   { testId: 'sim-glu', code: 'GLU-F', name: 'Fasting Blood Glucose', category: 'Clinical Chemistry & Diabetes', sampleType: 'Serum / Fluoride Plasma' },
@@ -76,23 +99,32 @@ export default function BarcodeSettingsPanel({
   const [saving, setSaving] = useState(false);
   const [testingPrint, setTestingPrint] = useState(false);
 
-  const [selectedPrinter, setSelectedPrinter] = useState<string>(() =>
-    resolveConfiguredBarcodePrinter(labProfile)
+  const initialEffective = useMemo(
+    () => resolveEffectiveBarcodeProfile(labProfile, getWorkstationId()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const [selectedPrinter, setSelectedPrinter] = useState<string>(
+    () => initialEffective.barcodePrinterName
+  );
+  const [localOverrideEnabled, setLocalOverrideEnabled] = useState<boolean>(
+    () => initialEffective.barcodeLocalOverrideEnabled
   );
   const [labelSize, setLabelSize] = useState<BarcodeLabelSizePreset>(
-    (labProfile?.barcodeLabelSize || '50x25') as BarcodeLabelSizePreset
+    () => initialEffective.barcodeLabelSize
   );
   const [customWidthMm, setCustomWidthMm] = useState<number>(
-    Number(labProfile?.barcodeLabelWidthMm || 50)
+    () => initialEffective.barcodeLabelWidthMm
   );
   const [widthDraft, setWidthDraft] = useState<string>(
-    String(Number(labProfile?.barcodeLabelWidthMm || 50))
+    () => String(initialEffective.barcodeLabelWidthMm)
   );
   const [customHeightMm, setCustomHeightMm] = useState<number>(
-    Number(labProfile?.barcodeLabelHeightMm || 25)
+    () => initialEffective.barcodeLabelHeightMm
   );
   const [heightDraft, setHeightDraft] = useState<string>(
-    String(Number(labProfile?.barcodeLabelHeightMm || 25))
+    () => String(initialEffective.barcodeLabelHeightMm)
   );
   const [barcodeFormat, setBarcodeFormat] = useState<BarcodeFormatMode>(
     (labProfile?.barcodeFormat || 'SHORT_DASH') as BarcodeFormatMode
@@ -135,24 +167,57 @@ export default function BarcodeSettingsPanel({
     Number(labProfile?.barcodeCopiesPerTube || 1)
   );
   const [offsetXMm, setOffsetXMm] = useState<number>(
-    Number(labProfile?.barcodeOffsetXMm || 0)
+    () => initialEffective.barcodeOffsetXMm
   );
   const [offsetXDraft, setOffsetXDraft] = useState<string>(
-    String(Number(labProfile?.barcodeOffsetXMm || 0))
+    () => String(initialEffective.barcodeOffsetXMm)
   );
   const [offsetYMm, setOffsetYMm] = useState<number>(
-    Number(labProfile?.barcodeOffsetYMm || 0)
+    () => initialEffective.barcodeOffsetYMm
   );
   const [offsetYDraft, setOffsetYDraft] = useState<string>(
-    String(Number(labProfile?.barcodeOffsetYMm || 0))
+    () => String(initialEffective.barcodeOffsetYMm)
   );
-  const [printScale, setPrintScale] = useState<number>(() => {
-    const v = Number(labProfile?.barcodePrintScale ?? 100);
-    return Number.isFinite(v) ? Math.max(65, Math.min(115, Math.round(v))) : 100;
-  });
+  const [printScale, setPrintScale] = useState<number>(
+    () => initialEffective.barcodePrintScale
+  );
+  const [rotationDeg, setRotationDeg] = useState<BarcodeRotationDeg>(
+    () => initialEffective.barcodeRotationDeg
+  );
+  const [driverMode, setDriverMode] = useState<BarcodeDriverMode>(
+    () => initialEffective.barcodeDriverMode
+  );
+  const [printMode, setPrintMode] = useState<BarcodePrintMode>(
+    () => initialEffective.barcodePrintMode
+  );
+  const [layoutStyle, setLayoutStyle] = useState<BarcodeLayoutStyle>(
+    () => initialEffective.barcodeLayoutStyle
+  );
+  const [barHeightMode, setBarHeightMode] = useState<BarcodeBarHeightMode>(
+    () => initialEffective.barcodeBarHeightMode
+  );
+  const [quietZoneMode, setQuietZoneMode] = useState<BarcodeQuietZoneMode>(
+    () => initialEffective.barcodeQuietZoneMode
+  );
+  const [highContrast, setHighContrast] = useState<boolean>(
+    () => initialEffective.barcodeHighContrast
+  );
+  const [fontScale, setFontScale] = useState<number>(
+    () => initialEffective.barcodeFontScale
+  );
+  const [showHumanText, setShowHumanText] = useState<boolean>(
+    () => initialEffective.barcodeShowHumanText
+  );
+  const [tubeTagLang, setTubeTagLang] = useState<BarcodeTubeTagLang>(
+    () => initialEffective.barcodeTubeTagLang
+  );
+  const [timeFormat, setTimeFormat] = useState<BarcodeTimeFormat>(
+    () => initialEffective.barcodeTimeFormat
+  );
+  const [showAdvancedAnalyzerOptions, setShowAdvancedAnalyzerOptions] = useState<boolean>(false);
   const [showLabName, setShowLabName] = useState<boolean>(labProfile?.barcodeShowLabName !== false);
   const [showAgeSex, setShowAgeSex] = useState<boolean>(labProfile?.barcodeShowAgeSex !== false);
-  const [showTime, setShowTime] = useState<boolean>(labProfile?.barcodeShowTime !== false);
+  const [showTime, setShowTime] = useState<boolean>(() => initialEffective.barcodeTimeFormat !== 'NONE');
   const [showTestCodes, setShowTestCodes] = useState<boolean>(labProfile?.barcodeShowTestCodes !== false);
   const [showTubeColor, setShowTubeColor] = useState<boolean>(labProfile?.barcodeShowTubeColor !== false);
 
@@ -217,23 +282,15 @@ export default function BarcodeSettingsPanel({
     if (incomingRev === null || incomingRev === lastSyncedRevRef.current) return;
     lastSyncedRevRef.current = incomingRev;
 
-    const nextSize = (labProfile?.barcodeLabelSize || '50x25') as BarcodeLabelSizePreset;
-    const nextDims = resolveBarcodeLabelDimensions({
-      barcodeLabelSize: nextSize,
-      barcodeLabelWidthMm: labProfile?.barcodeLabelWidthMm,
-      barcodeLabelHeightMm: labProfile?.barcodeLabelHeightMm,
-    });
-    const nextOffsetX = Number(labProfile?.barcodeOffsetXMm || 0);
-    const nextOffsetY = Number(labProfile?.barcodeOffsetYMm || 0);
-    const nextScaleRaw = Number(labProfile?.barcodePrintScale ?? 100);
-    const nextScale = Number.isFinite(nextScaleRaw) ? Math.max(65, Math.min(115, Math.round(nextScaleRaw))) : 100;
+    const nextEff = resolveEffectiveBarcodeProfile(labProfile, getWorkstationId());
 
-    setSelectedPrinter(resolveConfiguredBarcodePrinter(labProfile));
-    setLabelSize(nextSize);
-    setCustomWidthMm(nextDims.widthMm);
-    setWidthDraft(String(nextDims.widthMm));
-    setCustomHeightMm(nextDims.heightMm);
-    setHeightDraft(String(nextDims.heightMm));
+    setSelectedPrinter(nextEff.barcodePrinterName);
+    setLocalOverrideEnabled(nextEff.barcodeLocalOverrideEnabled);
+    setLabelSize(nextEff.barcodeLabelSize);
+    setCustomWidthMm(nextEff.barcodeLabelWidthMm);
+    setWidthDraft(String(nextEff.barcodeLabelWidthMm));
+    setCustomHeightMm(nextEff.barcodeLabelHeightMm);
+    setHeightDraft(String(nextEff.barcodeLabelHeightMm));
     setBarcodeFormat((labProfile?.barcodeFormat || 'SHORT_DASH') as BarcodeFormatMode);
     setBarcodeSymbology(labProfile?.barcodeSymbology === 'CODE128_WITH_QR' ? 'CODE128_WITH_QR' : 'CODE128');
     const nextTubeOpts = resolveTubeClassificationOptionsFromSettings(labProfile);
@@ -246,14 +303,25 @@ export default function BarcodeSettingsPanel({
     setMaxTestsPerTube(normalizeBarcodeMaxTestsPerTube(nextTubeOpts.maxTestsPerTube, 0));
     setTubeSectionRules(sanitizeTubeSectionRules(labProfile?.tubeSectionRules));
     setCopiesPerTube(Number(labProfile?.barcodeCopiesPerTube || 1));
-    setOffsetXMm(nextOffsetX);
-    setOffsetXDraft(String(nextOffsetX));
-    setOffsetYMm(nextOffsetY);
-    setOffsetYDraft(String(nextOffsetY));
-    setPrintScale(nextScale);
+    setOffsetXMm(nextEff.barcodeOffsetXMm);
+    setOffsetXDraft(String(nextEff.barcodeOffsetXMm));
+    setOffsetYMm(nextEff.barcodeOffsetYMm);
+    setOffsetYDraft(String(nextEff.barcodeOffsetYMm));
+    setPrintScale(nextEff.barcodePrintScale);
+    setRotationDeg(nextEff.barcodeRotationDeg);
+    setDriverMode(nextEff.barcodeDriverMode);
+    setPrintMode(nextEff.barcodePrintMode);
+    setLayoutStyle(nextEff.barcodeLayoutStyle);
+    setBarHeightMode(nextEff.barcodeBarHeightMode);
+    setQuietZoneMode(nextEff.barcodeQuietZoneMode);
+    setHighContrast(nextEff.barcodeHighContrast);
+    setFontScale(nextEff.barcodeFontScale);
+    setShowHumanText(nextEff.barcodeShowHumanText);
+    setTubeTagLang(nextEff.barcodeTubeTagLang);
+    setTimeFormat(nextEff.barcodeTimeFormat);
     setShowLabName(labProfile?.barcodeShowLabName !== false);
     setShowAgeSex(labProfile?.barcodeShowAgeSex !== false);
-    setShowTime(labProfile?.barcodeShowTime !== false);
+    setShowTime(nextEff.barcodeTimeFormat !== 'NONE');
     setShowTestCodes(labProfile?.barcodeShowTestCodes !== false);
     setShowTubeColor(labProfile?.barcodeShowTubeColor !== false);
     setExtraLabelEnabled(Boolean(labProfile?.barcodeExtraLabelEnabled));
@@ -342,15 +410,16 @@ export default function BarcodeSettingsPanel({
   const resolveCommittedCalibration = () => {
     const resolvedWidth =
       labelSize === 'custom'
-        ? Math.round(parseAsciiNum(widthDraft, customWidthMm, 25, 110) * 10) / 10
+        ? Math.round(parseAsciiNum(widthDraft, customWidthMm, 20, 110) * 10) / 10
         : effectiveDims.widthMm;
     const resolvedHeight =
       labelSize === 'custom'
-        ? Math.round(parseAsciiNum(heightDraft, customHeightMm, 15, 80) * 10) / 10
+        ? Math.round(parseAsciiNum(heightDraft, customHeightMm, 15, 110) * 10) / 10
         : effectiveDims.heightMm;
     const resolvedOffsetX = Math.round(parseAsciiNum(offsetXDraft, offsetXMm, -10, 10) * 10) / 10;
     const resolvedOffsetY = Math.round(parseAsciiNum(offsetYDraft, offsetYMm, -10, 10) * 10) / 10;
     const resolvedScale = Math.max(65, Math.min(115, Math.round(Number(printScale || 100))));
+    const resolvedFontScale = Math.max(85, Math.min(120, Math.round(Number(fontScale || 100))));
 
     if (labelSize === 'custom') {
       setCustomWidthMm(resolvedWidth);
@@ -369,7 +438,69 @@ export default function BarcodeSettingsPanel({
       offsetXMm: resolvedOffsetX,
       offsetYMm: resolvedOffsetY,
       scale: resolvedScale,
+      fontScale: resolvedFontScale,
     };
+  };
+
+  const applyQuickPrinterPreset = (preset: BarcodePrinterQuickPreset) => {
+    const p = preset.patch;
+    if (p.barcodeLabelSize) {
+      setLabelSize(p.barcodeLabelSize);
+      const dims = resolveBarcodeLabelDimensions({
+        barcodeLabelSize: p.barcodeLabelSize,
+        barcodeLabelWidthMm: p.barcodeLabelWidthMm,
+        barcodeLabelHeightMm: p.barcodeLabelHeightMm,
+      });
+      setCustomWidthMm(dims.widthMm);
+      setWidthDraft(String(dims.widthMm));
+      setCustomHeightMm(dims.heightMm);
+      setHeightDraft(String(dims.heightMm));
+    }
+    if (p.barcodeOffsetXMm !== undefined) {
+      setOffsetXMm(p.barcodeOffsetXMm);
+      setOffsetXDraft(String(p.barcodeOffsetXMm));
+    }
+    if (p.barcodeOffsetYMm !== undefined) {
+      setOffsetYMm(p.barcodeOffsetYMm);
+      setOffsetYDraft(String(p.barcodeOffsetYMm));
+    }
+    if (p.barcodePrintScale !== undefined) setPrintScale(p.barcodePrintScale);
+    if (p.barcodeRotationDeg !== undefined) setRotationDeg(p.barcodeRotationDeg);
+    if (p.barcodeDriverMode !== undefined) setDriverMode(p.barcodeDriverMode);
+    if (p.barcodePrintMode !== undefined) setPrintMode(p.barcodePrintMode);
+    if (p.barcodeLayoutStyle !== undefined) setLayoutStyle(p.barcodeLayoutStyle);
+    if (p.barcodeBarHeightMode !== undefined) setBarHeightMode(p.barcodeBarHeightMode);
+    if (p.barcodeQuietZoneMode !== undefined) setQuietZoneMode(p.barcodeQuietZoneMode);
+    if (p.barcodeHighContrast !== undefined) setHighContrast(p.barcodeHighContrast);
+    if (p.barcodeFontScale !== undefined) setFontScale(p.barcodeFontScale);
+    if (p.barcodeShowHumanText !== undefined) setShowHumanText(p.barcodeShowHumanText);
+    if (p.barcodeTubeTagLang !== undefined) setTubeTagLang(p.barcodeTubeTagLang);
+    if (p.barcodeTimeFormat !== undefined) {
+      setTimeFormat(p.barcodeTimeFormat);
+      setShowTime(p.barcodeTimeFormat !== 'NONE');
+    }
+    onNotify?.('info', `تم تطبيق قالب «${preset.labelAr}» — اضغط «طباعة ملصق معايرة» للتجربة أو «حفظ» للاعتماد`);
+  };
+
+  const resetCalibrationDefaults = () => {
+    setOffsetXMm(0);
+    setOffsetXDraft('0');
+    setOffsetYMm(0);
+    setOffsetYDraft('0');
+    setPrintScale(100);
+    setRotationDeg(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeRotationDeg);
+    setDriverMode(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeDriverMode);
+    setPrintMode(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodePrintMode);
+    setLayoutStyle(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeLayoutStyle);
+    setBarHeightMode(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeBarHeightMode);
+    setQuietZoneMode(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeQuietZoneMode);
+    setHighContrast(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeHighContrast);
+    setFontScale(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeFontScale);
+    setShowHumanText(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeShowHumanText);
+    setTubeTagLang(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeTubeTagLang);
+    setTimeFormat(DEFAULT_BARCODE_ADVANCED_CONFIG.barcodeTimeFormat);
+    setShowTime(true);
+    onNotify?.('info', 'تمت استعادة افتراضيات المعايرة والاتجاه — اضغط «حفظ» لتأكيد التغييرات');
   };
 
   const handleSaveSettings = async () => {
@@ -381,17 +512,32 @@ export default function BarcodeSettingsPanel({
         labProfile?.printerPrefs && typeof labProfile.printerPrefs === 'object'
           ? { ...labProfile.printerPrefs }
           : {};
-      existingPrefs[wsId] = {
+      const nextWsEntry: Record<string, any> = {
         ...(existingPrefs[wsId] || {}),
         barcodePrinterName: selectedPrinter,
+        barcodeLocalOverrideEnabled: localOverrideEnabled,
       };
+      if (localOverrideEnabled) {
+        nextWsEntry.barcodeLabelSize = labelSize;
+        nextWsEntry.barcodeLabelWidthMm = committed.widthMm;
+        nextWsEntry.barcodeLabelHeightMm = committed.heightMm;
+        nextWsEntry.barcodeOffsetXMm = committed.offsetXMm;
+        nextWsEntry.barcodeOffsetYMm = committed.offsetYMm;
+        nextWsEntry.barcodePrintScale = committed.scale;
+        nextWsEntry.barcodeRotationDeg = rotationDeg;
+        nextWsEntry.barcodeDriverMode = driverMode;
+        nextWsEntry.barcodePrintMode = printMode;
+      }
+      existingPrefs[wsId] = nextWsEntry;
 
-      await updateLabProfile({
-        barcodePrinterName: selectedPrinter,
+      const resolvedTimeFmt: BarcodeTimeFormat = showTime
+        ? timeFormat === 'NONE'
+          ? 'DATE_TIME'
+          : timeFormat
+        : 'NONE';
+
+      const settingsPatch: Record<string, any> = {
         printerPrefs: existingPrefs,
-        barcodeLabelSize: labelSize,
-        barcodeLabelWidthMm: committed.widthMm,
-        barcodeLabelHeightMm: committed.heightMm,
         barcodeFormat,
         barcodeSymbology,
         autoPrintBarcodeOnSave: autoPrintOnSave,
@@ -403,12 +549,17 @@ export default function BarcodeSettingsPanel({
         barcodeMaxTestsPerTube: normalizeBarcodeMaxTestsPerTube(maxTestsPerTube, 0),
         tubeSectionRules: sanitizeTubeSectionRules(tubeSectionRules),
         barcodeCopiesPerTube: Math.max(1, Math.min(5, Math.trunc(copiesPerTube || 1))),
-        barcodeOffsetXMm: committed.offsetXMm,
-        barcodeOffsetYMm: committed.offsetYMm,
-        barcodePrintScale: committed.scale,
+        barcodeLayoutStyle: layoutStyle,
+        barcodeBarHeightMode: barHeightMode,
+        barcodeQuietZoneMode: quietZoneMode,
+        barcodeHighContrast: highContrast,
+        barcodeFontScale: committed.fontScale,
+        barcodeShowHumanText: showHumanText,
+        barcodeTubeTagLang: tubeTagLang,
+        barcodeTimeFormat: resolvedTimeFmt,
         barcodeShowLabName: showLabName,
         barcodeShowAgeSex: showAgeSex,
-        barcodeShowTime: showTime,
+        barcodeShowTime: resolvedTimeFmt !== 'NONE',
         barcodeShowTestCodes: showTestCodes,
         barcodeShowTubeColor: showTubeColor,
         barcodeExtraLabelEnabled: extraLabelEnabled,
@@ -424,9 +575,30 @@ export default function BarcodeSettingsPanel({
         barcodeExtraLabelShowPayment: extraShowPayment,
         barcodeExtraLabelShowBarcode: extraShowBarcode,
         barcodeExtraLabelShowTime: extraShowTime,
-      });
+      };
 
-      onNotify?.('success', 'تم حفظ إعدادات نظام الباركود والطابعة الحرارية بنجاح');
+      // When local workstation override is OFF, persist printer/size/offset/rotation/driver/mode globally too.
+      if (!localOverrideEnabled) {
+        settingsPatch.barcodePrinterName = selectedPrinter;
+        settingsPatch.barcodeLabelSize = labelSize;
+        settingsPatch.barcodeLabelWidthMm = committed.widthMm;
+        settingsPatch.barcodeLabelHeightMm = committed.heightMm;
+        settingsPatch.barcodeOffsetXMm = committed.offsetXMm;
+        settingsPatch.barcodeOffsetYMm = committed.offsetYMm;
+        settingsPatch.barcodePrintScale = committed.scale;
+        settingsPatch.barcodeRotationDeg = rotationDeg;
+        settingsPatch.barcodeDriverMode = driverMode;
+        settingsPatch.barcodePrintMode = printMode;
+      }
+
+      await updateLabProfile(settingsPatch);
+
+      onNotify?.(
+        'success',
+        localOverrideEnabled
+          ? 'تم حفظ معايرة الطابعة محلياً لهذا الجهاز وبقية الإعدادات للمختبر بنجاح'
+          : 'تم حفظ إعدادات نظام الباركود والطابعة الحرارية بنجاح'
+      );
     } catch (err: any) {
       onNotify?.('error', err?.message || 'فشل حفظ إعدادات الباركود');
     } finally {
@@ -438,6 +610,11 @@ export default function BarcodeSettingsPanel({
     setTestingPrint(true);
     try {
       const committed = resolveCommittedCalibration();
+      const resolvedTimeFmt: BarcodeTimeFormat = showTime
+        ? timeFormat === 'NONE'
+          ? 'DATE_TIME'
+          : timeFormat
+        : 'NONE';
       const res = await printBarcodeTestLabel({
         labProfile,
         widthMm: committed.widthMm,
@@ -448,6 +625,17 @@ export default function BarcodeSettingsPanel({
         format: barcodeFormat,
         deviceName: selectedPrinter,
         silent: silentMode,
+        rotationDeg,
+        driverMode,
+        printMode: silentMode ? printMode : 'SYSTEM_DIALOG',
+        layoutStyle,
+        barHeightMode,
+        quietZoneMode,
+        highContrast,
+        fontScale: committed.fontScale,
+        showHumanText,
+        tubeTagLang,
+        timeFormat: resolvedTimeFmt,
       });
       if (res.success) {
         onNotify?.(
@@ -466,15 +654,32 @@ export default function BarcodeSettingsPanel({
 
   const handleOpenTestLabelPreview = () => {
     const committed = resolveCommittedCalibration();
-    const qs = new URLSearchParams({
-      widthMm: String(committed.widthMm),
-      heightMm: String(committed.heightMm),
-      offsetXMm: String(committed.offsetXMm),
-      offsetYMm: String(committed.offsetYMm),
-      scale: String(committed.scale),
+    const resolvedTimeFmt: BarcodeTimeFormat = showTime
+      ? timeFormat === 'NONE'
+        ? 'DATE_TIME'
+        : timeFormat
+      : 'NONE';
+    const previewUrl = buildBarcodeTestLabelUrl({
+      labProfile,
+      widthMm: committed.widthMm,
+      heightMm: committed.heightMm,
+      offsetXMm: committed.offsetXMm,
+      offsetYMm: committed.offsetYMm,
+      scale: committed.scale,
       format: barcodeFormat,
+      rotationDeg,
+      driverMode,
+      printMode,
+      layoutStyle,
+      barHeightMode,
+      quietZoneMode,
+      highContrast,
+      fontScale: committed.fontScale,
+      showHumanText,
+      tubeTagLang,
+      timeFormat: resolvedTimeFmt,
     });
-    window.open(`/api/barcode/test-label?${qs.toString()}`, '_blank', 'noopener,noreferrer');
+    window.open(previewUrl, '_blank', 'noopener,noreferrer');
   };
 
   const cardStyle: React.CSSProperties = {
@@ -1021,7 +1226,7 @@ export default function BarcodeSettingsPanel({
                 { label: 'العمر والجنس', value: showAgeSex, set: setShowAgeSex },
                 { label: 'شارة لون الأنبوب والقسم', value: showTubeColor, set: setShowTubeColor },
                 { label: 'رموز الفحوصات', value: showTestCodes, set: setShowTestCodes },
-                { label: 'التاريخ والوقت', value: showTime, set: setShowTime },
+                { label: 'التاريخ والوقت', value: showTime, set: (v: boolean) => { setShowTime(v); setTimeFormat(v ? (timeFormat === 'NONE' ? 'DATE_TIME' : timeFormat) : 'NONE'); } },
               ].map((opt) => (
                 <label
                   key={opt.label}
@@ -1046,9 +1251,9 @@ export default function BarcodeSettingsPanel({
           </div>
         </div>
 
-        {/* 2. Dedicated Thermal Printer Routing */}
+        {/* 2. Dedicated Thermal Printer Routing & Universal Compatibility */}
         <div style={cardStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Printer size={18} color="#0f766e" />
               <div>
@@ -1056,31 +1261,101 @@ export default function BarcodeSettingsPanel({
                   طابعة الباركود الحرارية المخصصة (Thermal Label Printer)
                 </div>
                 <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                  تُفصل تلقائياً عن طابعة التقارير A4/A5 للطباعة الصامتة الفورية بدون نوافذ حوار
+                  تُفصل تلقائياً عن طابعة التقارير A4/A5 مع تحكم كامل بالاتجاه والتعريف وقراءة أجهزة التحليل
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={loadPrinters}
-              disabled={loadingPrinters}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '6px 10px',
-                borderRadius: '8px',
-                border: '1px solid var(--border-color)',
-                backgroundColor: 'var(--bg-input)',
-                color: 'var(--text-main)',
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              <RefreshCw size={13} className={loadingPrinters ? 'animate-spin' : ''} />
-              <span>تحديث الطابعات</span>
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={resetCalibrationDefaults}
+                title="استعادة افتراضيات الاتجاه والمعايرة والتصميم"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--bg-input)',
+                  color: 'var(--text-muted)',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <RotateCcw size={13} />
+                <span>استعادة الافتراضي</span>
+              </button>
+              <button
+                type="button"
+                onClick={loadPrinters}
+                disabled={loadingPrinters}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--bg-input)',
+                  color: 'var(--text-main)',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <RefreshCw size={13} className={loadingPrinters ? 'animate-spin' : ''} />
+                <span>تحديث الطابعات</span>
+              </button>
+            </div>
+          </div>
+
+          {/* One-Click Universal Printer & Analyzer Quick Presets */}
+          <div
+            style={{
+              padding: '9px 11px',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color)',
+              backgroundColor: 'var(--bg-input)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '7px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', fontWeight: 800, color: 'var(--text-muted)' }}>
+              <Sparkles size={13} color="#0f766e" />
+              <span>قوالب تهيئة سريعة حسب نوع الطابعة أو جهاز التحليل (نقرة واحدة):</span>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              {BARCODE_PRINTER_QUICK_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => applyQuickPrinterPreset(preset)}
+                  title={preset.subtitleAr}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--bg-card)',
+                    color: 'var(--text-main)',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    flexDirection: 'column',
+                    alignItems: 'flex-start',
+                    gap: '1px',
+                  }}
+                >
+                  <span>{preset.labelAr}</span>
+                  <span style={{ fontSize: '9.8px', fontWeight: 600, color: 'var(--text-muted)' }}>
+                    {preset.subtitleAr}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
@@ -1117,6 +1392,35 @@ export default function BarcodeSettingsPanel({
               </select>
             </div>
           </div>
+
+          {/* Per-Workstation Local Calibration Override */}
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '8px 11px',
+              borderRadius: '9px',
+              border: `1px solid ${localOverrideEnabled ? '#0284c7' : 'var(--border-color)'}`,
+              backgroundColor: localOverrideEnabled ? 'rgba(2, 132, 199, 0.09)' : 'var(--bg-input)',
+              cursor: 'pointer',
+              fontSize: '12px',
+              fontWeight: 700,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={localOverrideEnabled}
+              onChange={(e) => setLocalOverrideEnabled(e.target.checked)}
+            />
+            <Monitor size={15} color={localOverrideEnabled ? '#0284c7' : 'var(--text-muted)'} />
+            <div>
+              <div>حفظ معايرة هذا الجهاز محلياً فقط (مفيد للمختبرات ذات أكثر من حاسبة وطابعة مختلفة)</div>
+              <div style={{ fontSize: '10.8px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                عند التفعيل تُحفظ الطابعة والمقاس والتدوير والإزاحة ووضع التعريف لهذه الحاسبة وحدها دون التأثير على باقي حاسبات الشبكة
+              </div>
+            </div>
+          </label>
 
           {/* Label Dimensions */}
           <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 0.8fr 0.8fr', gap: '10px' }}>
@@ -1167,13 +1471,13 @@ export default function BarcodeSettingsPanel({
                         .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
                         .replace(/٫/g, '.')
                     );
-                    if (Number.isFinite(parsed) && parsed >= 25 && parsed <= 110) {
+                    if (Number.isFinite(parsed) && parsed >= 20 && parsed <= 110) {
                       setCustomWidthMm(Math.round(parsed * 10) / 10);
                     }
                   }
                 }}
                 onBlur={() => {
-                  const clamped = Math.round(parseAsciiNum(widthDraft, customWidthMm, 25, 110) * 10) / 10;
+                  const clamped = Math.round(parseAsciiNum(widthDraft, customWidthMm, 20, 110) * 10) / 10;
                   setCustomWidthMm(clamped);
                   setWidthDraft(String(clamped));
                 }}
@@ -1200,18 +1504,87 @@ export default function BarcodeSettingsPanel({
                         .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
                         .replace(/٫/g, '.')
                     );
-                    if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 80) {
+                    if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 110) {
                       setCustomHeightMm(Math.round(parsed * 10) / 10);
                     }
                   }
                 }}
                 onBlur={() => {
-                  const clamped = Math.round(parseAsciiNum(heightDraft, customHeightMm, 15, 80) * 10) / 10;
+                  const clamped = Math.round(parseAsciiNum(heightDraft, customHeightMm, 15, 110) * 10) / 10;
                   setCustomHeightMm(clamped);
                   setHeightDraft(String(clamped));
                 }}
                 style={{ ...inputStyle, textAlign: 'center', fontFamily: 'monospace', opacity: labelSize === 'custom' ? 1 : 0.7 }}
               />
+            </div>
+          </div>
+
+          {/* Orientation / Rotation, Driver Compatibility Mode & Print Mode */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1.1fr 0.9fr', gap: '10px' }}>
+            <div>
+              <label style={labelStyle}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <RotateCw size={12} />
+                  <span>اتجاه وتدوير الملصق</span>
+                </span>
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px' }}>
+                {([
+                  { deg: 0 as BarcodeRotationDeg, label: '0° عادي' },
+                  { deg: 90 as BarcodeRotationDeg, label: '90° عمودي' },
+                  { deg: 180 as BarcodeRotationDeg, label: '180° مقلوب' },
+                  { deg: 270 as BarcodeRotationDeg, label: '270° عكسي' },
+                ]).map((opt) => {
+                  const active = rotationDeg === opt.deg;
+                  return (
+                    <button
+                      key={opt.deg}
+                      type="button"
+                      onClick={() => setRotationDeg(opt.deg)}
+                      style={{
+                        height: '40px',
+                        padding: '0 4px',
+                        borderRadius: '8px',
+                        border: `1.5px solid ${active ? '#0f766e' : 'var(--border-color)'}`,
+                        backgroundColor: active ? 'rgba(15, 118, 110, 0.14)' : 'var(--bg-input)',
+                        color: active ? '#0f766e' : 'var(--text-main)',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label style={labelStyle}>وضع التوافق مع تعريف الطابعة (Windows Driver)</label>
+              <select
+                value={driverMode}
+                onChange={(e) => setDriverMode(e.target.value as BarcodeDriverMode)}
+                style={selectStyle}
+              >
+                <option value="AUTO_EXACT">تلقائي قياسي (إرسال المقاس مباشرة — افتراضي)</option>
+                <option value="FORCE_LANDSCAPE">فرض أفقي (Landscape GDI — لحل الطباعة بالطول)</option>
+                <option value="USE_DRIVER_DEFAULTS">اعتماد مقاس تعريف ويندوز (LABEL 8 / 4Barcode)</option>
+              </select>
+            </div>
+
+            <div>
+              <label style={labelStyle}>أسلوب تنفيذ الطباعة</label>
+              <select
+                value={printMode}
+                onChange={(e) => setPrintMode(e.target.value as BarcodePrintMode)}
+                style={selectStyle}
+              >
+                <option value="SILENT">صامتة فورية (افتراضي)</option>
+                <option value="SYSTEM_DIALOG">حوار طباعة ويندوز</option>
+                <option value="PREVIEW_TAB">فتح صفحة المعاينة</option>
+              </select>
             </div>
           </div>
 
@@ -1305,6 +1678,190 @@ export default function BarcodeSettingsPanel({
             </div>
           </div>
 
+          {/* Collapsible Advanced Analyzer Readability & Layout Controls */}
+          <div
+            style={{
+              border: '1px solid var(--border-color)',
+              borderRadius: '10px',
+              overflow: 'hidden',
+              backgroundColor: 'var(--bg-input)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setShowAdvancedAnalyzerOptions((prev) => !prev)}
+              style={{
+                width: '100%',
+                padding: '9px 12px',
+                border: 'none',
+                borderBottom: showAdvancedAnalyzerOptions ? '1px solid var(--border-color)' : 'none',
+                backgroundColor: 'transparent',
+                color: 'var(--text-main)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                <Cpu size={14} color="#0284c7" />
+                <span>جودة قراءة أجهزة التحليل والتصميم المتقدم (التخطيط، ارتفاع الباركود، الخط، اللغة)</span>
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--text-muted)' }}>
+                {showAdvancedAnalyzerOptions ? (
+                  <>
+                    <span>إخفاء</span>
+                    <ChevronUp size={14} />
+                  </>
+                ) : (
+                  <>
+                    <span>عرض الخيارات</span>
+                    <ChevronDown size={14} />
+                  </>
+                )}
+              </span>
+            </button>
+
+            {showAdvancedAnalyzerOptions && (
+              <div style={{ padding: '11px 12px', display: 'flex', flexDirection: 'column', gap: '10px', backgroundColor: 'var(--bg-card)' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '9px' }}>
+                  <div>
+                    <label style={labelStyle}>نمط تخطيط الملصق</label>
+                    <select
+                      value={layoutStyle}
+                      onChange={(e) => setLayoutStyle(e.target.value as BarcodeLayoutStyle)}
+                      style={selectStyle}
+                    >
+                      <option value="CLASSIC">كلاسيكي متوازن (افتراضي)</option>
+                      <option value="ANALYZER_FIRST">أولوية أجهزة التحليل (باركود بارز بالأعلى)</option>
+                      <option value="LARGE_PATIENT">اسم المريض كبير (للفرز اليدوي السريع)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>ارتفاع شفرة الباركود</label>
+                    <select
+                      value={barHeightMode}
+                      onChange={(e) => setBarHeightMode(e.target.value as BarcodeBarHeightMode)}
+                      style={selectStyle}
+                    >
+                      <option value="COMPACT">مضغوط (مساحة أكبر للنص)</option>
+                      <option value="STANDARD">قياسي متوازن (افتراضي)</option>
+                      <option value="TALL">مرتفع (موصى به لأجهزة التحليل)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>الهامش الأبيض الجانبي (Quiet Zone)</label>
+                    <select
+                      value={quietZoneMode}
+                      onChange={(e) => setQuietZoneMode(e.target.value as BarcodeQuietZoneMode)}
+                      style={selectStyle}
+                    >
+                      <option value="STANDARD">قياسي (10× — افتراضي)</option>
+                      <option value="WIDE">واسع (16× — لقارئ الليزر الحساس)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>حجم خط النصوص مستقلاً (%)</label>
+                    <select
+                      value={fontScale}
+                      onChange={(e) => setFontScale(Number(e.target.value) || 100)}
+                      dir="ltr"
+                      style={{ ...selectStyle, textAlign: 'center', fontFamily: 'monospace' }}
+                    >
+                      {[85, 90, 95, 100, 105, 110, 115, 120].map((pct) => (
+                        <option key={pct} value={pct}>
+                          {pct}%{pct === 100 ? ' (افتراضي)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>لغة شارة الأنبوب على الملصق</label>
+                    <select
+                      value={tubeTagLang}
+                      onChange={(e) => setTubeTagLang(e.target.value as BarcodeTubeTagLang)}
+                      style={selectStyle}
+                    >
+                      <option value="AR">عربي فقط (أنبوب بنفسجي)</option>
+                      <option value="EN">إنكليزي فقط (EDTA / SST Gel)</option>
+                      <option value="BOTH">عربي + إنكليزي (بنفسجي · EDTA)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>صيغة التاريخ والوقت</label>
+                    <select
+                      value={timeFormat}
+                      onChange={(e) => {
+                        const next = e.target.value as BarcodeTimeFormat;
+                        setTimeFormat(next);
+                        setShowTime(next !== 'NONE');
+                      }}
+                      style={selectStyle}
+                    >
+                      <option value="DATE_TIME">التاريخ والوقت معاً (افتراضي)</option>
+                      <option value="DATE_ONLY">التاريخ فقط (توفير مساحة)</option>
+                      <option value="TIME_ONLY">الوقت فقط</option>
+                      <option value="NONE">إخفاء التاريخ والوقت</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      padding: '6px 11px',
+                      borderRadius: '8px',
+                      border: `1px solid ${highContrast ? '#0f766e' : 'var(--border-color)'}`,
+                      backgroundColor: highContrast ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={highContrast}
+                      onChange={(e) => setHighContrast(e.target.checked)}
+                    />
+                    <span>تباين حراري عالٍ (High Contrast — أوضح على طابعات 203 DPI)</span>
+                  </label>
+
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      padding: '6px 11px',
+                      borderRadius: '8px',
+                      border: `1px solid ${showHumanText ? '#0f766e' : 'var(--border-color)'}`,
+                      backgroundColor: showHumanText ? 'rgba(15, 118, 110, 0.1)' : 'var(--bg-input)',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={showHumanText}
+                      onChange={(e) => setShowHumanText(e.target.checked)}
+                    />
+                    <span>إظهار الرقم المقروء أسفل الباركود ({previewBarcodeText})</span>
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div
             style={{
               fontSize: '11px',
@@ -1313,10 +1870,10 @@ export default function BarcodeSettingsPanel({
               border: '1px solid var(--border-color)',
               borderRadius: '8px',
               padding: '7px 10px',
-              lineHeight: 1.5,
+              lineHeight: 1.55,
             }}
           >
-            تلميح المعايرة: إذا ظهر أسفل الملصق مقطوعاً على طابعتك، خفّض <strong>حجم المحتوى</strong> (مثلاً <code>90%</code> أو <code>85%</code>) أو ضع إزاحة عمودية <code>Y</code> سالبة (مثلاً <code>-1.5</code>)، وتأكد من تطابق مقاس الورق في تفضيلات الطابعة بويندوز.
+            تلميح المعايرة السريع: إذا طبعت الطابعة <strong>بالطول بدل العرض</strong> جرّب قالب <strong>تصحيح الدوران الأفقي</strong> أو <strong>اعتماد مقاس تعريف ويندوز</strong> أو <strong>تدوير 90°</strong>. وإذا انقطع أسفل الملصق خفّض <strong>حجم المحتوى</strong> (مثلاً <code>90%</code>) أو ضع إزاحة عمودية <code>Y</code> سالبة (مثلاً <code>-1.5</code>).
           </div>
         </div>
 
@@ -1568,6 +2125,125 @@ export default function BarcodeSettingsPanel({
           </div>
 
           {/* Scaled White Thermal Label Preview */}
+          {(() => {
+            const pGeom = resolveBarcodePhysicalGeometry(
+              effectiveDims.widthMm,
+              effectiveDims.heightMm,
+              rotationDeg
+            );
+            const pxFactor = pGeom.isQuarterTurn ? 3.8 : 5.2;
+            const stageW = Math.max(96, Math.min(280, Math.round(pGeom.pageWidthMm * pxFactor)));
+            const stageH = Math.max(104, Math.min(240, Math.round(pGeom.pageHeightMm * pxFactor)));
+            const innerW = pGeom.isQuarterTurn ? stageH : stageW;
+            const innerH = pGeom.isQuarterTurn ? stageW : stageH;
+            const fMult = fontScale / 100;
+            const barHMult =
+              (barHeightMode === 'TALL' ? 1.25 : barHeightMode === 'COMPACT' ? 0.78 : 1) *
+              (layoutStyle === 'ANALYZER_FIRST' ? 1.1 : 1);
+            const baseTubeBarPx =
+              pGeom.contentHeightMm <= 21 ? 20 : pGeom.contentHeightMm >= 34 ? 38 : 26;
+            const tubeBarPx = Math.max(14, Math.min(48, Math.round(baseTubeBarPx * barHMult)));
+            const previewTagLabel = formatBarcodeTubeTag(
+              'أنبوب بنفسجي',
+              'EDTA',
+              'أنبوب بنفسجي',
+              tubeTagLang
+            );
+            const previewTimeText = showTime
+              ? formatBarcodeTimestamp('28/11/26', '16:50', timeFormat === 'NONE' ? 'DATE_TIME' : timeFormat)
+              : '';
+            const previewBarWidth = quietZoneMode === 'WIDE' ? '76%' : '88%';
+            const previewBorder = highContrast ? '1.5px solid #000' : '1px solid #000';
+
+            const previewPatientRow = (
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontSize: `${Math.round(
+                    11 * fMult * (layoutStyle === 'LARGE_PATIENT' ? 1.22 : layoutStyle === 'ANALYZER_FIRST' ? 0.92 : 1) * 10
+                  ) / 10}px`,
+                  fontWeight: 900,
+                }}
+              >
+                <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  علي محمد حسن
+                </span>
+                {showAgeSex && (
+                  <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: `${Math.round(10 * fMult * 10) / 10}px` }}>
+                    34y/M
+                  </span>
+                )}
+              </div>
+            );
+
+            const previewTubeRow = showTubeColor ? (
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontSize: `${Math.round(9 * fMult * 10) / 10}px`,
+                  fontWeight: 900,
+                }}
+              >
+                <span
+                  dir={tubeTagLang === 'EN' ? 'ltr' : 'rtl'}
+                  style={{ background: '#000', color: '#fff', padding: '1px 5px', borderRadius: '3px' }}
+                >
+                  {previewTagLabel}
+                </span>
+                <span dir="ltr">Hematology</span>
+              </div>
+            ) : null;
+
+            const previewBarcodeBlock = (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '1px 0' }}>
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                  <div
+                    style={{
+                      width: previewBarWidth,
+                      height: `${tubeBarPx}px`,
+                      backgroundImage:
+                        'repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 3.5px, #000 3.5px 4.5px, #fff 4.5px 7px, #000 7px 10px, #fff 10px 11.5px)',
+                    }}
+                  />
+                  {showHumanText && (
+                    <div
+                      dir="ltr"
+                      style={{
+                        fontFamily: 'monospace',
+                        fontSize: `${Math.round(9.5 * fMult * 10) / 10}px`,
+                        fontWeight: 900,
+                        letterSpacing: '1.2px',
+                        marginTop: '1px',
+                      }}
+                    >
+                      {previewBarcodeText}
+                    </div>
+                  )}
+                </div>
+                {barcodeSymbology === 'CODE128_WITH_QR' && (
+                  <div
+                    style={{
+                      width: '30px',
+                      height: '30px',
+                      border: '2px solid #000',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '8px',
+                      fontWeight: 900,
+                    }}
+                  >
+                    QR
+                  </div>
+                )}
+              </div>
+            );
+
+            return (
           <div
             style={{
               backgroundColor: '#0f172a',
@@ -1582,17 +2258,30 @@ export default function BarcodeSettingsPanel({
           >
             <div
               style={{
-                width: `${Math.min(280, Math.round(effectiveDims.widthMm * 5.2))}px`,
-                height: `${Math.max(104, Math.min(210, Math.round(effectiveDims.heightMm * 5.2)))}px`,
+                width: `${stageW}px`,
+                height: `${stageH}px`,
                 backgroundColor: '#ffffff',
                 color: '#000000',
                 borderRadius: '4px',
                 overflow: 'hidden',
                 boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
-                border: '1px dashed rgba(0,0,0,0.3)',
+                border: highContrast ? '1.5px dashed #000' : '1px dashed rgba(0,0,0,0.3)',
                 position: 'relative',
+                transition: 'width 150ms ease, height 150ms ease',
               }}
             >
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '50%',
+                  left: '50%',
+                  width: `${innerW}px`,
+                  height: `${innerH}px`,
+                  transform: `translate(-50%, -50%) rotate(${rotationDeg}deg)`,
+                  transformOrigin: 'center center',
+                  transition: 'transform 160ms ease',
+                }}
+              >
               <div
                 style={{
                   width: '100%',
@@ -1614,9 +2303,9 @@ export default function BarcodeSettingsPanel({
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
-                        borderBottom: '1px solid #000',
+                        borderBottom: previewBorder,
                         paddingBottom: '2px',
-                        fontSize: '10px',
+                        fontSize: `${Math.round(10 * fMult * 10) / 10}px`,
                         fontWeight: 900,
                       }}
                     >
@@ -1631,13 +2320,13 @@ export default function BarcodeSettingsPanel({
                       </span>
                     </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: extraShowBarcode ? '11px' : '13px', fontWeight: 900 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: `${Math.round((extraShowBarcode ? 11 : 13) * fMult * 10) / 10}px`, fontWeight: 900 }}>
                       <span>علي محمد حسن</span>
-                      {extraShowAgeSex && <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: '10px' }}>34y/M</span>}
+                      {extraShowAgeSex && <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: `${Math.round(10 * fMult * 10) / 10}px` }}>34y/M</span>}
                     </div>
 
                     {(extraShowPhone || extraShowDoctor || extraShowPayment) && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '8.8px', fontWeight: 800, overflow: 'hidden', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: `${Math.round(8.8 * fMult * 10) / 10}px`, fontWeight: 800, overflow: 'hidden', whiteSpace: 'nowrap' }}>
                         {extraShowPhone && <span dir="ltr">07701234567</span>}
                         {extraShowDoctor && <span>· د. حيدر كريم</span>}
                         {extraShowPayment && (
@@ -1649,7 +2338,7 @@ export default function BarcodeSettingsPanel({
                     )}
 
                     {extraLabelCustomNote.trim() && (
-                      <div style={{ fontSize: '8.5px', fontWeight: 800, borderRight: '2px solid #000', paddingRight: '4px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <div style={{ fontSize: `${Math.round(8.5 * fMult * 10) / 10}px`, fontWeight: 800, borderRight: '2px solid #000', paddingRight: '4px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {extraLabelCustomNote.trim()}
                       </div>
                     )}
@@ -1659,15 +2348,17 @@ export default function BarcodeSettingsPanel({
                         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                           <div
                             style={{
-                              width: '82%',
-                              height: `${effectiveDims.heightMm <= 21 ? 16 : effectiveDims.heightMm >= 34 ? 28 : 20}px`,
+                              width: quietZoneMode === 'WIDE' ? '74%' : '82%',
+                              height: `${pGeom.contentHeightMm <= 21 ? 16 : pGeom.contentHeightMm >= 34 ? 28 : 20}px`,
                               backgroundImage:
                                 'repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 3.5px, #000 3.5px 4.5px, #fff 4.5px 7px, #000 7px 10px, #fff 10px 11.5px)',
                             }}
                           />
-                          <div dir="ltr" style={{ fontFamily: 'monospace', fontSize: '8.5px', fontWeight: 900, letterSpacing: '1px' }}>
-                            S1042
-                          </div>
+                          {showHumanText && (
+                            <div dir="ltr" style={{ fontFamily: 'monospace', fontSize: `${Math.round(8.5 * fMult * 10) / 10}px`, fontWeight: 900, letterSpacing: '1px' }}>
+                              S1042
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -1677,9 +2368,9 @@ export default function BarcodeSettingsPanel({
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
-                        borderTop: '1px solid #000',
+                        borderTop: previewBorder,
                         paddingTop: '2px',
-                        fontSize: '8.2px',
+                        fontSize: `${Math.round(8.2 * fMult * 10) / 10}px`,
                         fontWeight: 800,
                       }}
                     >
@@ -1689,102 +2380,72 @@ export default function BarcodeSettingsPanel({
                   </>
                 ) : (
                   <>
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    borderBottom: '1px solid #000',
-                    paddingBottom: '2px',
-                    fontSize: '10px',
-                    fontWeight: 900,
-                  }}
-                >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '58%' }}>
-                    {showLabName ? labProfile?.labName || 'مختبر لابريو الطبي' : ''}
-                  </span>
-                  <span dir="ltr" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontFamily: 'monospace' }}>
-                    <span>#1042</span>
-                    <span style={{ background: '#000', color: '#fff', padding: '0 4px', borderRadius: '2px', fontSize: '9px' }}>
-                      [1/3]
-                    </span>
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', fontWeight: 900 }}>
-                  <span>علي محمد حسن</span>
-                  {showAgeSex && <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: '10px' }}>34y/M</span>}
-                </div>
-
-                {showTubeColor && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '9px', fontWeight: 900 }}>
-                    <span style={{ background: '#000', color: '#fff', padding: '1px 5px', borderRadius: '3px' }}>
-                      أنبوب بنفسجي
-                    </span>
-                    <span dir="ltr">Hematology</span>
-                  </div>
-                )}
-
-                {/* Visual Barcode Bars */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '1px 0' }}>
-                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                     <div
                       style={{
-                        width: '88%',
-                        height: `${effectiveDims.heightMm <= 21 ? 22 : effectiveDims.heightMm >= 34 ? 40 : 28}px`,
-                        backgroundImage:
-                          'repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 3.5px, #000 3.5px 4.5px, #fff 4.5px 7px, #000 7px 10px, #fff 10px 11.5px)',
-                      }}
-                    />
-                    <div dir="ltr" style={{ fontFamily: 'monospace', fontSize: '9.5px', fontWeight: 900, letterSpacing: '1.2px', marginTop: '1px' }}>
-                      {previewBarcodeText}
-                    </div>
-                  </div>
-                  {barcodeSymbology === 'CODE128_WITH_QR' && (
-                    <div
-                      style={{
-                        width: '32px',
-                        height: '32px',
-                        border: '2px solid #000',
                         display: 'flex',
+                        justifyContent: 'space-between',
                         alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: '8px',
+                        borderBottom: previewBorder,
+                        paddingBottom: '2px',
+                        fontSize: `${Math.round(10 * fMult * 10) / 10}px`,
                         fontWeight: 900,
                       }}
                     >
-                      QR
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '58%' }}>
+                        {showLabName ? labProfile?.labName || 'مختبر لابريو الطبي' : ''}
+                      </span>
+                      <span dir="ltr" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontFamily: 'monospace' }}>
+                        <span>#1042</span>
+                        <span style={{ background: '#000', color: '#fff', padding: '0 4px', borderRadius: '2px', fontSize: '9px' }}>
+                          [1/3]
+                        </span>
+                      </span>
                     </div>
-                  )}
-                </div>
 
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    borderTop: '1px solid #000',
-                    paddingTop: '2px',
-                    fontSize: '8.5px',
-                    fontWeight: 800,
-                  }}
-                >
-                  <span dir="ltr">{showTestCodes ? 'CBC, HbA1c' : ''}</span>
-                  <span dir="ltr">{showTime ? '28/11/26 16:50' : ''}</span>
-                </div>
+                    {layoutStyle === 'ANALYZER_FIRST' ? (
+                      <>
+                        {previewBarcodeBlock}
+                        {previewPatientRow}
+                        {previewTubeRow}
+                      </>
+                    ) : (
+                      <>
+                        {previewPatientRow}
+                        {previewTubeRow}
+                        {previewBarcodeBlock}
+                      </>
+                    )}
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        borderTop: previewBorder,
+                        paddingTop: '2px',
+                        fontSize: `${Math.round(8.5 * fMult * 10) / 10}px`,
+                        fontWeight: highContrast ? 900 : 800,
+                      }}
+                    >
+                      <span dir="ltr">{showTestCodes ? 'CBC, HbA1c' : ''}</span>
+                      <span dir="ltr">{previewTimeText}</span>
+                    </div>
                   </>
                 )}
+              </div>
               </div>
             </div>
 
             <div dir="ltr" style={{ fontSize: '10.5px', color: '#cbd5e1', fontFamily: 'monospace', textAlign: 'center' }}>
-              {effectiveDims.widthMm}×{effectiveDims.heightMm}mm · X:{offsetXMm}mm · Y:{offsetYMm}mm · Scale:{printScale}%
+              {effectiveDims.widthMm}×{effectiveDims.heightMm}mm · {rotationDeg}° · X:{offsetXMm} · Y:{offsetYMm} · Scale:{printScale}% · Font:{fontScale}%
             </div>
 
             <div style={{ fontSize: '11px', color: '#94a3b8', textAlign: 'center' }}>
-              يدعم كافة الطابعات الحرارية: Zebra · Xprinter · TSC · Rongta · Gprinter · Brother
+              يدعم كافة الطابعات الحرارية: Zebra · Xprinter · LABEL 8 · TSC · Rongta · Gprinter · Brother
             </div>
           </div>
+            );
+          })()}
 
           {/* Action Buttons */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
