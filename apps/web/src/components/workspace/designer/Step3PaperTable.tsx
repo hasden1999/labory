@@ -17,7 +17,11 @@ import { isArchitecturalTemplate } from '@lab/domain';
 import { DEFAULT_TABLE_COLUMNS, type FormTableColumn } from '../../LabContext';
 import FontFamilyPicker from './FontFamilyPicker';
 import FooterContactOwnerPanel from './FooterContactOwnerPanel';
-import type { DesignerSnapshot } from './designerState';
+import {
+  DEFAULT_REPORT_FOOTER,
+  buildShowFooterTogglePatch,
+  type DesignerSnapshot,
+} from './designerState';
 import {
   DesignerCard,
   DesignerDisclosure,
@@ -995,7 +999,7 @@ export default function Step3PaperTable({
             label="إظهار تذييل التقرير الرسمي (Footer)"
             description="عبارة الاعتماد القانوني والجودة أسفل الورقة"
             checked={state.showFooter}
-            onChange={(checked) => update({ showFooter: checked })}
+            onChange={(checked) => update(buildShowFooterTogglePatch(checked, state.reportFooter))}
           />
           <ToggleRow
             label="إظهار التوقيع والتفويض بالفوتر"
@@ -1006,16 +1010,45 @@ export default function Step3PaperTable({
         </div>
 
         <div>
-          <label className="input-label" style={{ fontSize: '11.5px', fontWeight: 700 }}>
-            نص تذييل التقرير الرسمي (Report Footer)
-          </label>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '4px' }}>
+            <label className="input-label" style={{ fontSize: '11.5px', fontWeight: 700, margin: 0 }}>
+              نص تذييل التقرير الرسمي (Report Footer)
+            </label>
+            {!state.reportFooter.trim() && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => update({ reportFooter: DEFAULT_REPORT_FOOTER, showFooter: true })}
+                style={{ fontSize: '10.5px', padding: '3px 8px', fontWeight: 700 }}
+              >
+                إدراج النص الرسمي الافتراضي
+              </button>
+            )}
+          </div>
           <textarea
             rows={2}
             className="input-control"
             value={state.reportFooter}
+            placeholder="اكتب نص تذييل التقرير الرسمي هنا ليظهر في المعاينة والطباعة..."
             onChange={(e) => update({ reportFooter: e.target.value }, { coalesceKey: 'reportFooter' })}
             style={{ fontSize: '11.5px', resize: 'vertical' }}
           />
+          {state.showFooter && !state.reportFooter.trim() && (
+            <div
+              style={{
+                marginTop: '6px',
+                padding: '6px 10px',
+                borderRadius: '8px',
+                background: 'rgba(245, 158, 11, 0.12)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: 'var(--text-main)',
+                fontSize: '11px',
+                fontWeight: 600,
+              }}
+            >
+              مفتاح تذييل التقرير مفعّل لكن حقل النص فارغ حالياً؛ اكتب النص المطلوب أو اضغط «إدراج النص الرسمي الافتراضي» ثم احفظ ليظهر في الطباعة.
+            </div>
+          )}
         </div>
 
         <DesignerDisclosure

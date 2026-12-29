@@ -97,6 +97,21 @@ export const CURATED_PALETTES = [
 export const DEFAULT_REPORT_FOOTER =
   'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).';
 
+/**
+ * Ensures enabling the official report footer switch automatically populates
+ * `DEFAULT_REPORT_FOOTER` in the draft whenever the saved `reportFooter` is empty,
+ * so the designer preview and real print output stay 100% identical after Save.
+ */
+export function buildShowFooterTogglePatch(
+  checked: boolean,
+  currentReportFooter: string | null | undefined
+): Partial<DesignerSnapshot> {
+  if (checked && !String(currentReportFooter || '').trim()) {
+    return { showFooter: true, reportFooter: DEFAULT_REPORT_FOOTER };
+  }
+  return { showFooter: checked };
+}
+
 export function stripPlaceholderLicense(val: unknown): string {
   const s = String(val ?? '').trim();
   if (!s || s.toUpperCase() === 'MOH-IQ-2026-8842' || s.toUpperCase() === 'MOH-2026') {
@@ -276,7 +291,7 @@ export function createInitialSnapshot(labProfile: LabProfile): DesignerSnapshot 
     address: labProfile.address || '',
     workingHours: labProfile.workingHours || '',
     currency: labProfile.currency || 'د.ع',
-    reportFooter: labProfile.reportFooter || DEFAULT_REPORT_FOOTER,
+    reportFooter: typeof labProfile.reportFooter === 'string' ? labProfile.reportFooter : '',
 
     headerStyle: initialHeaderStyle,
     reportTemplate: initialReportTemplate,
@@ -451,7 +466,7 @@ export function hydrateSnapshotFromServerProfile(
     address: labProfile.address || '',
     workingHours: labProfile.workingHours || '',
     currency: labProfile.currency || 'د.ع',
-    reportFooter: labProfile.reportFooter || DEFAULT_REPORT_FOOTER,
+    reportFooter: typeof labProfile.reportFooter === 'string' ? labProfile.reportFooter : '',
 
     headerStyle: resolvedHeaderStyle,
     reportTemplate: syncedTemplate,

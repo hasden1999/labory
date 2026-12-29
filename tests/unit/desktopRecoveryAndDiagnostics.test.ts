@@ -983,7 +983,7 @@ function suite6_CrossDomainAndTimeoutChecks() {
   assert.ok(!formatted.items.some((x: string) => /<[^>]+>|SHA-256|test:unit/i.test(x)));
 
   const publishMod = require(path.join(ROOT, 'tools', 'deploy', 'publish_desktop_release.js'));
-  const friendlyFromChangelog = publishMod.getUserFriendlyReleaseNotes('2.7.1-beta.1');
+  const friendlyFromChangelog = publishMod.getUserFriendlyReleaseNotes('2.7.1');
   assert.ok(
     typeof friendlyFromChangelog === 'string' &&
       friendlyFromChangelog.length > 0 &&

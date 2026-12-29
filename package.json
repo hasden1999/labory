@@ -1,6 +1,6 @@
 {
   "name": "lab-manager-monorepo",
-  "version": "2.7.1-beta.1",
+  "version": "2.7.1",
   "private": true,
   "workspaces": [
     "apps/*",

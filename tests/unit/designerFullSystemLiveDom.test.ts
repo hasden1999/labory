@@ -153,6 +153,8 @@ async function run() {
   const { POST: postPreviewRoute } = await import('../../apps/web/src/app/api/templates/preview/route');
   const { getSharedBrowser, closeSharedBrowser } = await import('../../apps/web/src/lib/puppeteerLauncher');
   const {
+    DEFAULT_REPORT_FOOTER,
+    buildShowFooterTogglePatch,
     computeDesignerSettingsDiff,
     createInitialSnapshot,
     hydrateSnapshotFromServerProfile,
@@ -702,6 +704,66 @@ async function run() {
         'Primary Save button must enable whenever any scope (appearance or security) is dirty'
       );
       console.log('  ✔ 7. Search cross-scope commit, leave-guard cleanliness & legacy watermarkEnabled persistence verified.');
+    }
+
+    // 8. Regression: Empty SQLite reportFooter must NOT fabricate phantom text in designer preview; enabling showFooter persists real reportFooter to SQLite
+    {
+      await updateSettingsSql({
+        showFooter: false,
+        reportFooter: '',
+      } as any);
+      const emptyFooterDb = await getSettingsSql();
+      assert.equal(emptyFooterDb.reportFooter, '', 'Sanitized/empty reportFooter must remain empty in SQLite');
+
+      const emptyInitSnap = createInitialSnapshot(emptyFooterDb as any);
+      const emptyHydrated = hydrateSnapshotFromServerProfile(emptyFooterDb as any, emptyInitSnap);
+      assert.equal(
+        emptyInitSnap.reportFooter,
+        '',
+        'createInitialSnapshot must NOT fabricate DEFAULT_REPORT_FOOTER when DB reportFooter is empty'
+      );
+      assert.equal(
+        emptyHydrated.reportFooter,
+        '',
+        'hydrateSnapshotFromServerProfile must NOT fabricate DEFAULT_REPORT_FOOTER when DB reportFooter is empty'
+      );
+
+      // Turning ON showFooter while reportFooter is empty populates DEFAULT_REPORT_FOOTER in draft and marks BOTH dirty
+      const togglePatch = buildShowFooterTogglePatch(true, emptyHydrated.reportFooter);
+      assert.equal(togglePatch.showFooter, true);
+      assert.equal(togglePatch.reportFooter, DEFAULT_REPORT_FOOTER);
+
+      const nextDraft = { ...emptyHydrated, ...togglePatch };
+      const diff = computeDesignerSettingsDiff(emptyHydrated, nextDraft, 'appearance');
+      assert.ok(diff.changedKeys.includes('showFooter'), 'showFooter must be in commit diff');
+      assert.ok(
+        diff.changedKeys.includes('reportFooter'),
+        'reportFooter must be in commit diff so real printing renders the exact footer shown in preview'
+      );
+
+      await updateSettingsSql(diff.patch);
+      const afterSave = await getSettingsSql();
+      assert.equal(afterSave.showFooter, true);
+      assert.equal(afterSave.reportFooter, DEFAULT_REPORT_FOOTER);
+
+      const savedPreviewHtml = await fetchPreviewHtml({
+        reportTemplate: 'SANA_EDITORIAL_SWEEP',
+        headerStyle: 'sana_editorial_sweep',
+        showFooter: afterSave.showFooter,
+        reportFooter: afterSave.reportFooter,
+      });
+      assert.ok(
+        savedPreviewHtml.includes(DEFAULT_REPORT_FOOTER),
+        'Saved reportFooter must render identically in preview and print'
+      );
+
+      // Explicit clearing to empty string must remain empty after reload (no phantom resurrection)
+      await updateSettingsSql({ reportFooter: '' } as any);
+      const clearedDb = await getSettingsSql();
+      const clearedSnap = hydrateSnapshotFromServerProfile(clearedDb as any, nextDraft);
+      assert.equal(clearedSnap.reportFooter, '', 'Explicitly cleared reportFooter must stay empty after reload');
+
+      console.log('  ✔ 8. reportFooter WYSIWYG parity (no phantom default on empty DB + atomic save when enabling showFooter) verified.');
     }
   } finally {
     await page.close().catch(() => {});

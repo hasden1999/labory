@@ -24,6 +24,7 @@ import {
 } from '../../../lib/currencies';
 import {
   CBC_LAYOUT_TEMPLATES_LIST,
+  buildShowFooterTogglePatch,
   type DesignerSnapshot,
 } from './designerState';
 import {
@@ -712,7 +713,7 @@ export default function Step4SecurityReports({
             label="تذييل التقرير الرسمي"
             description="عبارة الاعتماد القانوني"
             checked={state.showFooter}
-            onChange={(v) => update({ showFooter: v })}
+            onChange={(v) => update(buildShowFooterTogglePatch(v, state.reportFooter))}
           />
           <ToggleRow
             label="توقيع وتفويض المختبر"
