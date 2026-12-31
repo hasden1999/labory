@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Search,
   X,
@@ -9,11 +9,15 @@ import {
   Check,
   FolderOpen,
   FileText,
+  Phone,
+  Send,
 } from 'lucide-react';
 import { UnifiedWorkspaceReturn } from '../model/types';
 import { apiRequest } from '../../../lib/api';
 import { toEnglishDigits, formatTestDisplayName } from '../../../lib/formatters';
+import { normalizeIraqiPhone, isValidWhatsAppPhone, isPlaceholderMissing } from '../../../lib/orderHelpers';
 import { useToast } from '../../../components/Toast';
+import { useLab } from '../../../components/LabContext';
 import { normalizeAgeToBirthDate } from '@lab-manager/domain';
 import { handleArabicAutoKeyDown } from '../../../lib/arabicInputMapper';
 
@@ -35,6 +39,7 @@ function cleanSearch(text: string): string {
 
 export default function PatientCardPanel({ workspace, className }: PatientCardPanelProps) {
   const toast = useToast();
+  const { labProfile } = useLab();
 
   const {
     patient,
@@ -70,50 +75,55 @@ export default function PatientCardPanel({ workspace, className }: PatientCardPa
   const [newDoctorName, setNewDoctorName] = useState('');
   const [newDoctorPhone, setNewDoctorPhone] = useState('');
   const [isSavingDoctor, setIsSavingDoctor] = useState(false);
+  const [isEditingDoctorPhone, setIsEditingDoctorPhone] = useState(false);
+  const [inlineDoctorPhoneDraft, setInlineDoctorPhoneDraft] = useState('');
+  const [isSavingDoctorPhone, setIsSavingDoctorPhone] = useState(false);
   const [showPastVisitsModal, setShowPastVisitsModal] = useState(false);
   const doctorDropdownRef = useRef<HTMLDivElement>(null);
 
   // Autocomplete patient search
   useEffect(() => {
     const q = searchQuery.trim();
-    if (!q || q.length < 2) {
-      setSuggestions([]);
-      setShowSuggestions(false);
-      setHighlightedIndex(-1);
-      return;
-    }
+    setSuggestions(prev => prev.length ? [] : prev);
+    setShowSuggestions(false);
+    setHighlightedIndex(-1);
+    if (q.length < 2 || q !== patient.name.trim()) return;
 
+    // The request may already be in flight when the name changes or the card unmounts.
+    let active = true;
     const timer = setTimeout(async () => {
       try {
         const res = await apiRequest(`/patients/search?q=${encodeURIComponent(q)}`);
+        if (!active || searchInputRef.current?.value.trim() !== q) return;
         if (Array.isArray(res) && res.length > 0) {
           const normQ = cleanSearch(q);
+          const lowerQ = q.toLowerCase();
           const filtered = res.filter((p: any) => {
             const pNameNorm = cleanSearch(p.name || '');
             const pPhone = (p.phone || '').trim();
             return (
               pNameNorm.includes(normQ) ||
-              (p.name || '').toLowerCase().includes(q.toLowerCase()) ||
+              (p.name || '').toLowerCase().includes(lowerQ) ||
               pPhone.includes(q)
             );
           });
           setSuggestions(filtered.length > 0 ? filtered : res);
-          setShowSuggestions(true);
-          setHighlightedIndex(-1);
-        } else {
-          setSuggestions([]);
-          setShowSuggestions(false);
+          setShowSuggestions(document.activeElement === searchInputRef.current);
         }
       } catch (err) {
         console.warn('[PatientCardPanel] Patient search error:', err);
       }
     }, 220);
 
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, patient.name]);
 
   // Click outside listener for suggestions & doctor dropdown
   useEffect(() => {
+    if (!showSuggestions && !isDoctorOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (
         suggestionsBoxRef.current &&
@@ -132,7 +142,7 @@ export default function PatientCardPanel({ workspace, className }: PatientCardPa
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  }, [showSuggestions, isDoctorOpen]);
 
   // Synchronize local search query and suggestions when patient state is reset externally
   useEffect(() => {
@@ -347,16 +357,61 @@ export default function PatientCardPanel({ workspace, className }: PatientCardPa
     }
   };
 
-  const selectedDoctorObj = doctors.find((d) => d.id === patient.doctorId);
+  const selectedDoctorObj = useMemo(
+    () => patient.doctorId ? doctors.find((d) => d.id === patient.doctorId) : undefined,
+    [doctors, patient.doctorId]
+  );
+  const selectedDoctorPhoneClean = isValidWhatsAppPhone(selectedDoctorObj?.phone || '')
+    ? normalizeIraqiPhone(selectedDoctorObj?.phone || '')
+    : '';
+  const effectiveUserRole = String(workspace.userRole || '').toUpperCase();
+  const canEditDoctorPhone =
+    effectiveUserRole
+      ? effectiveUserRole === 'OWNER' ||
+        effectiveUserRole === 'PATHOLOGIST' ||
+        effectiveUserRole === 'RECEPTION'
+      : labProfile?.authMode !== 'MULTI_USER';
+  const hasAnyCompletedResult = workspace.selectedTests.some((t) => {
+    const val = workspace.results[t.id]?.value;
+    return val !== undefined && val !== null && !isPlaceholderMissing(val);
+  });
 
-  const filteredDoctors = doctors.filter((d) => {
-    if (!doctorSearch.trim()) return true;
+  useEffect(() => {
+    setIsEditingDoctorPhone(false);
+    setInlineDoctorPhoneDraft('');
+  }, [patient.doctorId]);
+
+  const handleSaveInlineDoctorPhone = async () => {
+    if (!selectedDoctorObj?.id) return;
+    const raw = toEnglishDigits(inlineDoctorPhoneDraft).trim();
+    if (!isValidWhatsAppPhone(raw)) {
+      toast.warning('يرجى إدخال رقم هاتف صحيح للطبيب (8 إلى 15 رقماً، مثال: 07701234567)');
+      return;
+    }
+    setIsSavingDoctorPhone(true);
+    try {
+      const updated = await apiRequest(`/doctors/${encodeURIComponent(selectedDoctorObj.id)}`, 'PATCH', {
+        phone: raw,
+      });
+      workspace.addDoctorDirectly?.(updated || { ...selectedDoctorObj, phone: raw });
+      setIsEditingDoctorPhone(false);
+      setInlineDoctorPhoneDraft('');
+      toast.success('تم حفظ رقم هاتف الطبيب بنجاح ✓');
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر حفظ رقم هاتف الطبيب');
+    } finally {
+      setIsSavingDoctorPhone(false);
+    }
+  };
+
+  const filteredDoctors = useMemo(() => {
+    if (!isDoctorOpen || !doctorSearch.trim()) return doctors;
     const q = doctorSearch.toLowerCase().trim();
-    return (
+    return doctors.filter((d) =>
       d.name.toLowerCase().includes(q) ||
       (d.specialty && d.specialty.toLowerCase().includes(q))
     );
-  });
+  }, [isDoctorOpen, doctorSearch, doctors]);
 
   return (
     <div
@@ -968,6 +1023,191 @@ export default function PatientCardPanel({ workspace, className }: PatientCardPa
               <Search size={16} color="var(--text-muted)" style={{ flexShrink: 0 }} />
             </div>
           </div>
+
+          {/* Selected Doctor Phone Status & Quick Manual Send Strip */}
+          {selectedDoctorObj && (
+            <div style={{ marginTop: '6px' }}>
+              {selectedDoctorPhoneClean ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '6px',
+                    padding: '5px 8px',
+                    borderRadius: '7px',
+                    backgroundColor: 'rgba(2, 132, 199, 0.08)',
+                    border: '1px solid rgba(2, 132, 199, 0.3)',
+                    fontSize: '11.5px',
+                  }}
+                >
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minWidth: 0 }}>
+                    <Phone size={12} color="#0284c7" style={{ flexShrink: 0 }} />
+                    <span
+                      dir="ltr"
+                      style={{
+                        unicodeBidi: 'isolate',
+                        fontWeight: 800,
+                        color: 'var(--text-main)',
+                        fontFamily: 'monospace',
+                      }}
+                    >
+                      {selectedDoctorObj.phone}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!hasAnyCompletedResult || workspace.isSaving}
+                    onClick={() =>
+                      window.dispatchEvent(
+                        new CustomEvent('labryo-action', { detail: { action: 'doctor-whatsapp' } })
+                      )
+                    }
+                    title={
+                      workspace.isSaving
+                        ? 'جاري الحفظ...'
+                        : hasAnyCompletedResult
+                          ? 'إرسال التقرير يدوياً إلى واتساب الطبيب المحيل'
+                          : 'أدخل نتيجة لفحص واحد على الأقل لتفعيل الإرسال للطبيب'
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '2.5px 8px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      backgroundColor:
+                        hasAnyCompletedResult && !workspace.isSaving ? '#0284c7' : 'var(--border-color)',
+                      color:
+                        hasAnyCompletedResult && !workspace.isSaving ? '#ffffff' : 'var(--text-dim)',
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      cursor: hasAnyCompletedResult && !workspace.isSaving ? 'pointer' : 'not-allowed',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Send size={11} />
+                    <span>إرسال للطبيب</span>
+                  </button>
+                </div>
+              ) : isEditingDoctorPhone ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    placeholder="07701234567"
+                    value={inlineDoctorPhoneDraft}
+                    onChange={(e) => setInlineDoctorPhoneDraft(toEnglishDigits(e.target.value))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSaveInlineDoctorPhone();
+                      } else if (e.key === 'Escape') {
+                        setIsEditingDoctorPhone(false);
+                        setInlineDoctorPhoneDraft('');
+                      }
+                    }}
+                    autoFocus
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      height: '30px',
+                      padding: '0 8px',
+                      borderRadius: '7px',
+                      border: '1.5px solid #0284c7',
+                      backgroundColor: 'var(--bg-input)',
+                      color: 'var(--text-main)',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isSavingDoctorPhone}
+                    onClick={() => void handleSaveInlineDoctorPhone()}
+                    style={{
+                      height: '30px',
+                      padding: '0 9px',
+                      borderRadius: '7px',
+                      border: 'none',
+                      backgroundColor: '#0284c7',
+                      color: '#ffffff',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: isSavingDoctorPhone ? 'wait' : 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {isSavingDoctorPhone ? '...' : 'حفظ'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingDoctorPhone(false);
+                      setInlineDoctorPhoneDraft('');
+                    }}
+                    style={{
+                      height: '30px',
+                      width: '28px',
+                      borderRadius: '7px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-input)',
+                      color: 'var(--text-muted)',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '6px',
+                    padding: '5px 8px',
+                    borderRadius: '7px',
+                    backgroundColor: 'rgba(217, 119, 6, 0.08)',
+                    border: '1px solid rgba(217, 119, 6, 0.3)',
+                    fontSize: '11px',
+                    color: '#b45309',
+                    fontWeight: 700,
+                  }}
+                >
+                  <span>لا يوجد رقم هاتف مسجل للطبيب</span>
+                  {canEditDoctorPhone && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInlineDoctorPhoneDraft('');
+                        setIsEditingDoctorPhone(true);
+                      }}
+                      style={{
+                        padding: '2px 7px',
+                        borderRadius: '5px',
+                        border: '1px solid rgba(217, 119, 6, 0.45)',
+                        backgroundColor: 'var(--bg-card)',
+                        color: '#b45309',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      + إضافة رقم
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Doctor Dropdown Menu */}
           {isDoctorOpen && (

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { resultPrecondition } from '../../../../../lib/resultSafety';
 import {
   lookupSampleByIdOrNumber,
   saveSampleResultsSql,
@@ -102,6 +103,7 @@ async function handleSaveResults(request: Request, params: { id: string }) {
     // AUD-33 / AUD-98: Derive enteredById strictly from verified audit actor AND apply targetStatus atomically in ONE transaction
     const updated = await withAuditActor(request, () =>
       saveSampleResultsSql(existing.id, {
+        ...resultPrecondition(request, existing),
         results: normalizedEntries,
         markReady,
         targetStatus,
@@ -154,6 +156,11 @@ async function handleSaveResults(request: Request, params: { id: string }) {
 
     return NextResponse.json(updated);
   } catch (err: any) {
+    if (err?.code === 'STALE_RESULTS' || err?.code === 'RESULT_CLEAR_CONFIRMATION') {
+      return safeApiErrorResponse(err, 'تعذّر حفظ التغييرات بأمان', {
+        status: err.status, code: err.code, allowSafeMessage: true,
+      });
+    }
     return safeApiErrorResponse(err, 'فشل حفظ نتائج التحاليل', { logTag: 'SampleResultsAPI' });
   }
 }

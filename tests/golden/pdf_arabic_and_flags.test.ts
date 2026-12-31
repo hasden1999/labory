@@ -8,7 +8,10 @@ import { GET as getPrintReport } from '../../apps/web/src/app/api/samples/[id]/p
 async function runPdfArabicAndFlagsGoldenTest() {
   console.log('🧪 [Golden Test] Verifying High/Low Indicators, Print Arrows, and Zero-Arabic Report Engine...');
 
-  const artifactsDir = path.resolve(__dirname, 'artifacts');
+  const artifactsDir =
+    process.env.UPDATE_GOLDEN === '1'
+      ? path.resolve(__dirname, 'artifacts')
+      : process.env.LABRYO_GOLDEN_DIR || path.resolve(__dirname, 'artifacts');
   if (!fs.existsSync(artifactsDir)) {
     fs.mkdirSync(artifactsDir, { recursive: true });
   }

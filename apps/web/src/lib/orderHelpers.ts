@@ -29,6 +29,12 @@ export function normalizeIraqiPhone(raw?: string | null): string {
   return d;
 }
 
+/** Validate normalized WhatsApp phone length (8..15 digits E.164 range) */
+export function isValidWhatsAppPhone(raw?: string | null): boolean {
+  const clean = normalizeIraqiPhone(raw);
+  return clean.length >= 8 && clean.length <= 15;
+}
+
 export function isCalculatedCatalogTest(test: any): boolean {
   if (!test) return false;
   if ((test as any).isCalculated === true) return true;
@@ -122,9 +128,9 @@ export function buildWhatsAppMessage(opts: {
   ];
   for (const l of lines) {
     let flagSuffix = '';
-    if (l.flag === 'HIGH' || l.flag === 'H') {
+    if (l.flag === 'HIGH' || l.flag === 'H' || l.flag === 'PANIC_HIGH') {
       flagSuffix = ' [H ↑]';
-    } else if (l.flag === 'LOW' || l.flag === 'L') {
+    } else if (l.flag === 'LOW' || l.flag === 'L' || l.flag === 'PANIC_LOW') {
       flagSuffix = ' [L ↓]';
     }
     let row = `${l.name}: ${l.value}${l.unit && l.unit !== '-' ? ` ${l.unit}` : ''}${flagSuffix}`;
@@ -175,6 +181,65 @@ export function buildArabicWhatsAppClinicalMessage(opts: {
 
   parts.push(`مرفق لكم طياً التقرير الطبي المعتمد 📄.`);
   parts.push(`نتمنى لكم دوام الصحة والعافية!`);
+  return parts.join('\n');
+}
+
+export function formatReferringDoctorLabel(doctorName?: string | null): string {
+  const raw = String(doctorName || '').trim();
+  if (!raw) return 'الطبيب المحيل';
+  if (/^(د\.|د\s|د\/|دكتور|الدكتور|dr\.?\s)/i.test(raw)) {
+    return raw;
+  }
+  return `د. ${raw}`;
+}
+
+export function buildDoctorResultWhatsAppMessage(opts: {
+  labName: string;
+  doctorName?: string | null;
+  patientName: string;
+  patientMeta?: string | null;
+  date?: string;
+  sampleNumber: number | string;
+  lines: WaTestLine[];
+}): string {
+  const { labName, doctorName, patientName, patientMeta, sampleNumber, lines } = opts;
+  const docLabel = formatReferringDoctorLabel(doctorName);
+  const patientSuffix = patientMeta && patientMeta.trim() ? ` (${patientMeta.trim()})` : '';
+  const parts = [
+    `تحية طيبة ${docLabel}`,
+    `يسر (${labName}) إرسال نتائج التحاليل الطبية لمريضكم: ${patientName}${patientSuffix} — عينة رقم (#${sampleNumber}).`,
+    ``,
+  ];
+
+  if (lines.length > 0) {
+    const abnormalLines = lines.filter((l) => Boolean(l.flag));
+    const displayLines = abnormalLines.length > 0 && lines.length > 10 ? abnormalLines : lines;
+    parts.push(
+      abnormalLines.length > 0 && lines.length > 10
+        ? `📋 أبرز القيم غير الطبيعية (${abnormalLines.length} من ${lines.length}):`
+        : `📋 ملخص النتائج والتحاليل:`
+    );
+    for (const l of displayLines) {
+      let flagSuffix = '';
+      if (l.flag === 'HIGH' || l.flag === 'H' || l.flag === 'PANIC_HIGH') {
+        flagSuffix = ' [مرتفع H ↑]';
+      } else if (l.flag === 'LOW' || l.flag === 'L' || l.flag === 'PANIC_LOW') {
+        flagSuffix = ' [منخفض L ↓]';
+      }
+
+      const unitStr = l.unit && l.unit !== '-' ? ` ${l.unit}` : '';
+      let row = `• ${l.name}: ${l.value}${unitStr}${flagSuffix}`;
+      if (l.previous && l.previous.value && String(l.previous.value).trim() !== '') {
+        const prevDateStr = l.previous.date ? ` بتاريخ ${l.previous.date}` : '';
+        row += `\n  (السابق: ${l.previous.value}${unitStr}${prevDateStr})`;
+      }
+      parts.push(row);
+    }
+    parts.push(``);
+  }
+
+  parts.push(`مرفق طياً التقرير الطبي الكامل والمعتمد 📄.`);
+  parts.push(`مع خالص التقدير — ${labName}`);
   return parts.join('\n');
 }
 

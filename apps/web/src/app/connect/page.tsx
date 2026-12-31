@@ -156,6 +156,11 @@ export default function ConnectPage() {
           if (vData?.isLoopback && isLocalHostBrowser()) {
             setIsVerifiedLoopback(true);
             setPairingStatus('APPROVED');
+            try {
+              localStorage.removeItem('labryo_device_token');
+              localStorage.removeItem('labryo_pending_request_id');
+              localStorage.removeItem('labryo_pending_pair_code');
+            } catch {}
             return;
           }
           const activeToken = vData?.device?.token || stored;

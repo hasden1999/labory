@@ -12,7 +12,7 @@ import {
   normalizePairedDeviceRole,
 } from '@/lib/lanDeviceRoles';
 import { getSettingsSql } from '@/lib/repos';
-import { getVerifiedClientIpSync } from '@/lib/trustedPeerIpNode';
+import { getVerifiedClientIpSync, isVerifiedLoopbackRequestSync } from '@/lib/trustedPeerIpNode';
 import { safeApiErrorResponse } from '@/lib/safeApiError';
 
 export const dynamic = 'force-dynamic';
@@ -132,11 +132,21 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'verify') {
+      const cookieToken = req.cookies.get('labryo_device_token')?.value;
       const effectiveToken =
         token ||
         req.headers.get('x-device-token') ||
-        req.cookies.get('labryo_device_token')?.value;
-      const verification = verifyDeviceToken(effectiveToken, clientIp);
+        cookieToken;
+      let verification = verifyDeviceToken(effectiveToken, clientIp);
+      let clearedStaleLoopbackCookie = false;
+
+      // Host server (verified loopback) must never be trapped on /connect by a stale/revoked
+      // labryo_device_token in localStorage or an HttpOnly cookie.
+      if (!verification.valid && effectiveToken && isVerifiedLoopbackRequestSync(req)) {
+        verification = { valid: true, isLoopback: true };
+        clearedStaleLoopbackCookie = true;
+      }
+
       const res = NextResponse.json({
         success: true,
         valid: verification.valid,
@@ -156,6 +166,8 @@ export async function POST(req: NextRequest) {
           httpOnly: true,
           sameSite: 'lax',
         });
+      } else if (clearedStaleLoopbackCookie || (cookieToken && !verification.valid)) {
+        res.cookies.delete('labryo_device_token');
       }
       return res;
     }

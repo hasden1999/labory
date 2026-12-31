@@ -16,6 +16,7 @@ import {
   X,
   Barcode,
   SlidersHorizontal,
+  Stethoscope,
   UserCheck,
   Lock,
 } from 'lucide-react';
@@ -45,6 +46,10 @@ import { useToast } from '../../../components/Toast';
 import { useLab } from '../../../components/LabContext';
 import { apiRequest, getAuthToken } from '../../../lib/api';
 import {
+  clearingResults, confirmResultClear, emptyResult, reconcileResults, resultChanged,
+  resultTag, resultWriteOptions, staleResultMessage,
+} from '../../../lib/resultSafety';
+import {
   buildPatientApiPayload,
   buildSampleCreatePayload,
   computePatientProfileFingerprint,
@@ -63,11 +68,16 @@ import {
 } from '../../../lib/shareReportToWhatsApp';
 import {
   normalizeIraqiPhone,
+  isValidWhatsAppPhone,
   buildWhatsAppMessage,
+  buildDoctorResultWhatsAppMessage,
+  formatReferringDoctorLabel,
   buildWaLink,
+  getMissingTests,
+  isPlaceholderMissing,
   isOrderComplete,
 } from '../../../lib/orderHelpers';
-import { toEnglishDigits } from '../../../lib/formatters';
+import { toEnglishDigits, formatClinicalAge } from '../../../lib/formatters';
 import { serializeSampleClinicalContext } from '@lab-manager/domain';
 
 export interface UnifiedActionBarProps {
@@ -90,6 +100,8 @@ export default function UnifiedActionBar({
   const [isAutoSaving, setIsAutoSaving] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [isSendingWhatsApp, setIsSendingWhatsApp] = useState(false);
+  const [isSendingDoctorWhatsApp, setIsSendingDoctorWhatsApp] = useState(false);
+  const [pendingIncompleteDoctorSendFormat, setPendingIncompleteDoctorSendFormat] = useState<'image' | 'pdf' | null>(null);
   const [waFormat, setWaFormat] = useState<'image' | 'pdf'>('image');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [sameDayVisitCandidate, setSameDayVisitCandidate] = useState<{
@@ -130,6 +142,7 @@ export default function UnifiedActionBar({
   const autoSentSampleKeyRef = useRef<string | null>(null);
   const lastAutoPrintedPosReceiptFpRef = useRef<string | null>(null);
   const isSendingWhatsAppRef = useRef(false);
+  const isSendingDoctorWhatsAppRef = useRef(false);
 
   const { patient, selectedTests, results, invoice, doctors, clinicalContext } = workspace;
 
@@ -223,13 +236,47 @@ export default function UnifiedActionBar({
 
   const completedCount = selectedTests.filter((t) => {
     const val = results[t.id]?.value;
-    return val !== undefined && val !== null && String(val).trim() !== '';
+    return val !== undefined && val !== null && !isPlaceholderMissing(val) && !emptyResult(val);
   }).length;
+  const missingDoctorTestsCount = getMissingTests(sampleTestsForCheck, resultsMap).length;
   const remainingCount = selectedTests.length - completedCount;
   const isComplete = hasTests && remainingCount === 0 && isOrderComplete(sampleTestsForCheck, resultsMap);
 
   const normalizedPhone = normalizeIraqiPhone(patient.phone);
   const hasPhone = Boolean(normalizedPhone);
+
+  const selectedDoctor = useMemo(() => {
+    if (patient.doctorId && Array.isArray(doctors)) {
+      const found = doctors.find((d) => String(d.id) === String(patient.doctorId));
+      if (found) return found;
+    }
+    if (
+      savedSample?.doctor &&
+      (!patient.doctorId || String(savedSample.doctor.id) === String(patient.doctorId))
+    ) {
+      return savedSample.doctor;
+    }
+    if (
+      !savedSample?.doctorId &&
+      savedSample?.patient?.referringDoctor &&
+      (!patient.doctorId || String(savedSample.patient.referringDoctor.id) === String(patient.doctorId))
+    ) {
+      return savedSample.patient.referringDoctor;
+    }
+    return null;
+  }, [patient.doctorId, doctors, savedSample]);
+
+  const doctorDisplayName = String(
+    selectedDoctor?.name || patient.doctorName || savedSample?.referringDoctorName || ''
+  ).trim();
+  const normalizedDoctorPhone = normalizeIraqiPhone(selectedDoctor?.phone || '');
+  const hasDoctorSelected = Boolean(patient.doctorId || doctorDisplayName);
+  const hasDoctorPhone = isValidWhatsAppPhone(selectedDoctor?.phone || '');
+  const canSendDoctorWhatsApp =
+    hasDoctorPhone &&
+    completedCount > 0 &&
+    !isProcessing &&
+    !isSendingDoctorWhatsApp;
 
   // WhatsApp enabled only when ALL results are complete and phone exists
   const canWhatsApp = hasTests && isComplete && hasPhone && !isProcessing;
@@ -237,10 +284,10 @@ export default function UnifiedActionBar({
   // Print enabled once an order is saved OR ready to be saved
   const canPrint = (Boolean(savedSample?.id) || canSave) && !isProcessing;
 
-  const lockReportsAfterPrint = labProfile?.lockReportsAfterPrint === true;
   const isBoundSampleLocked = Boolean(
-    lockReportsAfterPrint &&
-      savedSample &&
+    savedSample &&
+      (Boolean(labProfile?.lockReportsAfterPrint) ||
+        Boolean(savedSample.tests?.some((t: any) => t.isAutoImported))) &&
       (Number(savedSample.printCount || 0) > 0 ||
         savedSample.printedAt ||
         savedSample.verifiedAt ||
@@ -282,6 +329,115 @@ export default function UnifiedActionBar({
     currentResultsFp,
     currentSampleFp,
   };
+
+  // Refresh the bound results only. Never reload the patient, cart or invoice over a draft.
+  const amendmentBase = useRef<any>(null);
+  const [workspaceResultConflict, setWorkspaceResultConflict] = useState<string | null>(null);
+  const handleReloadConflictingSample = useCallback(async () => {
+    const targetId = latestRef.current.savedSample?.id;
+    if (!targetId) {
+      setWorkspaceResultConflict(null);
+      return;
+    }
+    try {
+      const fresh = await apiRequest(`/samples/${encodeURIComponent(targetId)}`, 'GET', undefined, {
+        forceRevalidate: true,
+      });
+      if (fresh?.id) {
+        workspace.loadSampleIntoWorkspace?.(fresh);
+        latestRef.current.savedSample = fresh;
+        setSavedSample(fresh);
+        setWorkspaceResultConflict(null);
+        toast.info('تم تحميل أحدث النتائج المحفوظة من الخادم.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر تحميل أحدث نسخة من العينة.');
+    }
+  }, [workspace, toast]);
+
+  useEffect(() => {
+    setWorkspaceResultConflict(null);
+  }, [savedSample?.id]);
+
+  useEffect(() => {
+    if (!savedSample?.id) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let sequence = 0;
+    const schedule = (event: Event) => {
+      const record = (event as CustomEvent).detail?.recordId;
+      if (record && String(record) !== savedSample.id && String(record) !== String(savedSample.sampleNumber)) return;
+      const seq = ++sequence;
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        try {
+          if (inFlightSaveRef.current) await inFlightSaveRef.current;
+          const fresh = await apiRequest(`/samples/${encodeURIComponent(savedSample.id)}`, 'GET', undefined,
+            { forceRevalidate: true, signal: controller.signal });
+          const snap = latestRef.current;
+          const base = snap.savedSample;
+          if (controller.signal.aborted || seq !== sequence || !base || base.id !== fresh?.id ||
+              new Date(fresh.updatedAt ?? fresh.createdAt).getTime() < new Date(base.updatedAt ?? base.createdAt).getTime() ||
+              resultTag(fresh) === resultTag(base) || !Array.isArray(fresh.tests)) return;
+          const rows = base.tests || [];
+          const { conflicts, retained } = reconcileResults(rows, fresh.tests, row => {
+            const local = snap.results[row.testId];
+            return !local || String(local.value ?? '') !== String(row.resultValue ?? '') ||
+              (local.technicianNotes ?? null) !== (row.technicianNotes ?? null) ||
+              Boolean(local.isDirectOverride) !== Boolean(row.isDirectOverride);
+          });
+          if (conflicts.length || rows.length !== fresh.tests.length ||
+              rows.some((row: any) => !fresh.tests.some((next: any) => next.id === row.id)) ||
+              (base.clinicalContextJson ?? null) !== (fresh.clinicalContextJson ?? null)) {
+            setWorkspaceResultConflict(staleResultMessage);
+            toast.warning(staleResultMessage);
+            return;
+          }
+          const mergedResultsForFp = { ...snap.results };
+          for (const next of fresh.tests) {
+            const prior = rows.find((row: any) => row.id === next.id);
+            if (!retained.has(next.id) && resultChanged(prior, next)) {
+              workspace.updateResultValue(next.testId, next.resultValue ?? '', Boolean(next.isDirectOverride));
+              if (mergedResultsForFp[next.testId]) {
+                mergedResultsForFp[next.testId] = {
+                  ...mergedResultsForFp[next.testId],
+                  value: next.resultValue ?? '',
+                  isDirectOverride: Boolean(next.isDirectOverride),
+                };
+              }
+            }
+          }
+          if (retained.size === 0) {
+            lastSavedResultsFpRef.current = computeResultsFingerprint(
+              snap.selectedTests,
+              mergedResultsForFp,
+              snap.clinicalContext
+            );
+            lastSavedSampleFpRef.current = computeSampleSyncFingerprint({
+              patient: snap.patient,
+              selectedTests: snap.selectedTests,
+              results: mergedResultsForFp,
+              invoice: snap.invoice,
+              clinicalContext: snap.clinicalContext,
+            });
+          }
+          setWorkspaceResultConflict(null);
+          latestRef.current.savedSample = fresh;
+          setSavedSample(fresh);
+        } catch {
+          if (!controller.signal.aborted) toast.warning('تعذّر تحديث نتائج العينة. تحقق من الاتصال قبل الحفظ.');
+        }
+      }, 180);
+    };
+    window.addEventListener('labryo:result', schedule);
+    window.addEventListener('labryo:sync-reconnect', schedule);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener('labryo:result', schedule);
+      window.removeEventListener('labryo:sync-reconnect', schedule);
+    };
+  }, [savedSample?.id, savedSample?.sampleNumber, workspace.updateResultValue, toast]);
 
   // Detect external existing-patient selection or reset so we don't fire redundant PATCHes
   useEffect(() => {
@@ -371,7 +527,7 @@ export default function UnifiedActionBar({
     async (
       targetSampleId: string,
       existingTests: any[] = [],
-      options?: { syncTestsAndMeta?: boolean }
+      options?: { syncTestsAndMeta?: boolean; manualSave?: boolean }
     ): Promise<any | null> => {
       const syncTestsAndMeta = options?.syncTestsAndMeta !== false;
       const snap = latestRef.current;
@@ -386,6 +542,7 @@ export default function UnifiedActionBar({
 
       let currentSample: any = snap.savedSample?.id === targetSampleId ? snap.savedSample : null;
 
+      const baseline = currentSample;
       if (syncTestsAndMeta) {
         const baseTests =
           Array.isArray(currentSample?.tests) && currentSample.tests.length > 0
@@ -404,7 +561,8 @@ export default function UnifiedActionBar({
             }
           }
           const boundLocked = Boolean(
-            labProfile?.lockReportsAfterPrint === true &&
+            (labProfile?.lockReportsAfterPrint === true ||
+              Boolean(currentSample?.tests?.some((t: any) => t.isAutoImported))) &&
               currentSample &&
               (Number(currentSample.printCount || 0) > 0 ||
                 currentSample.printedAt ||
@@ -423,10 +581,11 @@ export default function UnifiedActionBar({
         }
 
         // Remove tests that were deleted from cart (keeping at least 1 test per API constraint)
-        if (currentSample?.id && Array.isArray(currentSample.tests) && snap.selectedTests.length >= 1) {
+        if (baseline && currentSample?.id && Array.isArray(currentSample.tests) && snap.selectedTests.length >= 1) {
           const selectedIdSet = new Set(snap.selectedTests.map((t) => String(t.id)));
           const removedRows = currentSample.tests.filter(
-            (st: any) => !selectedIdSet.has(String(st.testId || st.test?.id || ''))
+            (st: any) => !selectedIdSet.has(String(st.testId || st.test?.id || '')) &&
+              baseline.tests?.some((previous: any) => previous.id === st.id && !resultChanged(previous, st))
           );
           for (const rm of removedRows) {
             if ((currentSample.tests || []).length <= 1) break;
@@ -457,11 +616,6 @@ export default function UnifiedActionBar({
           const nextDiscountPct = Number(snap.invoice.discountPercent || 0);
           const nextPaid = Number(snap.invoice.paidAmount || 0);
           const nextMethod = snap.invoice.paymentMethod;
-          const nextClinicalContextJson = serializeSampleClinicalContext(snap.clinicalContext);
-          const currentClinicalContextJson = serializeSampleClinicalContext(
-            currentSample.clinicalContextJson ?? currentSample.clinicalContext
-          );
-
           const metaChanged =
             (currentSample.doctorId || null) !== nextDoctorId ||
             (currentSample.notes || null) !== nextNotes ||
@@ -469,8 +623,7 @@ export default function UnifiedActionBar({
             Number(currentSample.discount || 0) !== nextDiscount ||
             Number(currentSample.discountPercent || 0) !== nextDiscountPct ||
             Number(currentSample.paidAmount || 0) !== nextPaid ||
-            String(currentSample.paymentMethod || '') !== String(nextMethod) ||
-            (currentClinicalContextJson || null) !== (nextClinicalContextJson || null);
+            String(currentSample.paymentMethod || '') !== String(nextMethod);
 
           if (metaChanged) {
             try {
@@ -483,7 +636,6 @@ export default function UnifiedActionBar({
                 discountPercent: nextDiscountPct,
                 paidAmount: nextPaid,
                 paymentMethod: nextMethod,
-                clinicalContextJson: nextClinicalContextJson,
               });
               if (patched?.id) currentSample = patched;
             } catch (patchErr) {
@@ -496,6 +648,17 @@ export default function UnifiedActionBar({
       }
 
       if (currentSample?.id && Array.isArray(currentSample.tests)) {
+        // A cart or billing update may have returned a newer clinical snapshot.
+        // Do not treat that response as consent to overwrite the new results.
+        if (baseline && currentSample !== baseline && (
+          (currentSample.clinicalContextJson ?? null) !== (baseline.clinicalContextJson ?? null) ||
+          currentSample.tests.some((row: any) => {
+          const old = baseline.tests?.find((t: any) => row.id === t.id);
+          return old ? resultChanged(old, row) : Boolean(String(row.resultValue ?? '').trim());
+        }))) {
+          setWorkspaceResultConflict(staleResultMessage);
+          throw Object.assign(new Error(staleResultMessage), { status: 412 });
+        }
         const resultsPayload = currentSample.tests
           .map((st: any) => {
             const testId = st.testId || st.test?.id;
@@ -506,8 +669,15 @@ export default function UnifiedActionBar({
                 ? Object.values(snap.results).find((r) => (r.testCode || '').toUpperCase().trim() === testCode)
                 : undefined);
             const enteredValue = entered ? String(entered.value ?? '').trim() : '';
-            const hadServerResult = String(st.resultValue ?? '').trim() !== '';
-            if (!enteredValue && !hadServerResult) return null;
+            if (!entered) return null;
+            const serverValue = String(st.resultValue ?? '').trim();
+            if (!baseline && serverValue && enteredValue !== serverValue) {
+              if (!enteredValue) return null;
+              throw new Error(staleResultMessage);
+            }
+            if (enteredValue === serverValue &&
+                (entered.technicianNotes === undefined || (entered.technicianNotes ?? null) === (st.technicianNotes ?? null)) &&
+                (entered.isDirectOverride === undefined || Boolean(entered.isDirectOverride) === Boolean(st.isDirectOverride))) return null;
             return {
               sampleTestId: st.id,
               testId: st.testId,
@@ -530,14 +700,34 @@ export default function UnifiedActionBar({
         const clinicalContextChanged = (currentClinicalContextJson || null) !== (nextClinicalContextJson || null);
 
         if (resultsPayload.length > 0 || clinicalContextChanged) {
-          const updated = await apiRequest(`/samples/${encodeURIComponent(currentSample.id)}/results`, 'PUT', {
-            results: resultsPayload,
-            tests: resultsPayload,
-            clinicalContextJson: nextClinicalContextJson,
-            status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
-            markReady: snap.isComplete,
-          });
-          if (updated?.id) currentSample = updated;
+          if (clearingResults(currentSample.tests, resultsPayload).length && !isBoundSampleLocked) {
+            if (!options?.manualSave) {
+              throw Object.assign(
+                new Error('توجد نتيجة محفوظة تم تفريغها. استخدم زر الحفظ لتأكيد المسح أو أعد القيمة.'),
+                { status: 422 }
+              );
+            }
+            if (!confirmResultClear(currentSample.tests, resultsPayload)) return null;
+          }
+          let updated: any;
+          try {
+            updated = await apiRequest(`/samples/${encodeURIComponent(currentSample.id)}/results`, 'PUT', {
+              results: resultsPayload,
+              tests: resultsPayload,
+              clinicalContextJson: nextClinicalContextJson,
+              status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
+              markReady: snap.isComplete,
+            }, resultWriteOptions(currentSample));
+          } catch (putErr: any) {
+            if (putErr?.status === 412) {
+              setWorkspaceResultConflict(putErr?.message || staleResultMessage);
+            }
+            throw putErr;
+          }
+          if (updated?.id) {
+            currentSample = updated;
+            setWorkspaceResultConflict(null);
+          }
           if (Array.isArray(updated?.reagentAlerts) && updated.reagentAlerts.length > 0) {
             showGentleReagentAlerts(updated.reagentAlerts, toast);
           }
@@ -567,7 +757,7 @@ export default function UnifiedActionBar({
       }
       return currentSample;
     },
-    [persistPatientProfile, workspace, onSavedSample]
+    [persistPatientProfile, workspace, onSavedSample, isBoundSampleLocked]
   );
 
   const triggerAutoWhatsAppIfEligible = useCallback(
@@ -672,6 +862,7 @@ export default function UnifiedActionBar({
       const suppressSuccessToast = Boolean(options?.suppressSuccessToast);
       const skipAutoWhatsApp = Boolean(options?.skipAutoWhatsApp);
       const skipAutoPosReceipt = Boolean(options?.skipAutoPosReceipt);
+      const runCreate = async () => {
       setIsProcessing(true);
       workspace.setIsSaving(true);
 
@@ -769,7 +960,7 @@ export default function UnifiedActionBar({
                 clinicalContextJson: serializeSampleClinicalContext(snap.clinicalContext),
                 status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
                 markReady: snap.isComplete,
-              });
+              }, resultWriteOptions(result));
               if (updated && updated.id) {
                 finalSample = updated;
               }
@@ -777,7 +968,12 @@ export default function UnifiedActionBar({
                 showGentleReagentAlerts(updated.reagentAlerts, toast);
               }
             } catch (resErr) {
-              console.warn('Results sync note:', resErr);
+              // The visit exists. Keep the draft bound for a retry; never print/reset on failure.
+              latestRef.current.savedSample = result;
+              setSavedSample(result);
+              workspace.setActiveSampleId?.(String(result.id));
+              workspace.setActiveSampleNumber?.(result.sampleNumber);
+              throw resErr;
             }
           }
         }
@@ -843,6 +1039,20 @@ export default function UnifiedActionBar({
       } finally {
         setIsProcessing(false);
         workspace.setIsSaving(false);
+      }
+      };
+
+      const prevInFlight = inFlightSaveRef.current;
+      const wrappedPromise = runCreate();
+      if (!prevInFlight) {
+        inFlightSaveRef.current = wrappedPromise as any;
+      }
+      try {
+        return await wrappedPromise;
+      } finally {
+        if (inFlightSaveRef.current === (wrappedPromise as any)) {
+          inFlightSaveRef.current = null;
+        }
       }
     },
     [
@@ -948,6 +1158,8 @@ export default function UnifiedActionBar({
 
           return { saved: false, kind: 'none' };
         } catch (err: any) {
+          if (reason === 'debounce' && (err?.status === 412 || err?.status === 422 ||
+              err?.code === 'LOCKED_AFTER_PRINT')) toast.warning(err.message);
           if (reason !== 'debounce') {
             console.warn(`[AutoSave:${reason}] Save failed:`, err);
           }
@@ -1049,8 +1261,7 @@ export default function UnifiedActionBar({
 
       const snap = latestRef.current;
       const snapLocked = Boolean(
-        labProfile?.lockReportsAfterPrint === true &&
-          snap.savedSample &&
+        snap.savedSample &&
           (Number(snap.savedSample.printCount || 0) > 0 ||
             snap.savedSample.printedAt ||
             snap.savedSample.verifiedAt ||
@@ -1133,7 +1344,8 @@ export default function UnifiedActionBar({
                 };
               })
               .filter(Boolean);
-            if (resultsPayload.length > 0) {
+            if (resultsPayload.length > 0 && resultTag(snap.savedSample)) {
+              headers['If-Match'] = resultTag(snap.savedSample);
               const rBody = JSON.stringify({
                 results: resultsPayload,
                 tests: resultsPayload,
@@ -1250,7 +1462,7 @@ export default function UnifiedActionBar({
           currentResultsFp: latestRef.current.currentResultsFp,
         };
         const synced = await syncIntoExistingSample(activeSample.id, activeSample.tests || [], {
-          syncTestsAndMeta: true,
+          syncTestsAndMeta: true, manualSave: true,
         });
         if (synced?.id) {
           recordLastSavedSampleId(synced.id);
@@ -1263,8 +1475,9 @@ export default function UnifiedActionBar({
         }
         return synced;
       } catch (err: any) {
-        if (err?.status === 409 || err?.code === 'LOCKED_AFTER_PRINT') {
+        if (err?.code === 'LOCKED_AFTER_PRINT') {
           if (canOverrideBoundLock) {
+            amendmentBase.current = activeSample;
             setAmendReason('');
             setAmendModalOpen(true);
             toast.info('التقرير مقفول بعد الطباعة — أدخل سبب التعديل الرسمي لحفظ التغييرات وتوثيقها.');
@@ -1339,7 +1552,7 @@ export default function UnifiedActionBar({
                 : undefined);
             const enteredValue = entered ? String(entered.value ?? '').trim() : '';
             const hadServerResult = String(st.resultValue ?? '').trim() !== '';
-            if (!enteredValue && !hadServerResult) return null;
+            if (!entered || (!enteredValue && !hadServerResult)) return null;
             return {
               sampleTestId: st.id,
               testId: st.testId,
@@ -1355,19 +1568,24 @@ export default function UnifiedActionBar({
           })
           .filter(Boolean);
 
+        if (amendmentBase.current?.id !== activeSample.id ||
+            resultTag(amendmentBase.current) !== resultTag(freshSample)) throw new Error(staleResultMessage);
+        if (!confirmResultClear(freshSample.tests, resultsPayload)) return;
         const amended = await apiRequest(`/samples/${encodeURIComponent(activeSample.id)}/amend`, 'POST', {
           reason: trimmedReason,
           results: resultsPayload,
           notes: snap.patient.notes.trim() || undefined,
           clinicalContextJson: serializeSampleClinicalContext(snap.clinicalContext),
           status: snap.isComplete ? 'COMPLETED' : 'IN_PROGRESS',
-        });
+        }, resultWriteOptions(freshSample));
 
         setAmendModalOpen(false);
         setAmendReason('');
         if (amended?.id) {
+          amendmentBase.current = amended;
           latestRef.current.savedSample = amended;
           setSavedSample(amended);
+          setWorkspaceResultConflict(null);
           lastSavedResultsFpRef.current = snap.currentResultsFp;
           lastSavedSampleFpRef.current = snap.currentSampleFp;
           onSavedSample?.(amended);
@@ -1448,8 +1666,9 @@ export default function UnifiedActionBar({
     } else {
       try {
         target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
-      } catch (err) {
-        console.warn('Failed to auto-sync latest results before print:', err);
+      } catch (err: any) {
+        toast.error(err?.message || 'تعذّر حفظ النتائج قبل الطباعة');
+        return;
       }
       triggerAutoWhatsAppIfEligible(target, prePrintSnap);
     }
@@ -1534,6 +1753,8 @@ export default function UnifiedActionBar({
       } else {
         toast.error(res.message, 'تعذر حفظ PDF');
       }
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر حفظ النتائج قبل التصدير');
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -1712,9 +1933,12 @@ export default function UnifiedActionBar({
       if (!target?.id) return;
     } else {
       try {
-        target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
-      } catch (err) {
-        console.warn('[SupervisorReview] Failed pre-review sample sync:', err);
+        const synced = await syncIntoExistingSample(target.id, target.tests || []);
+        if (!synced?.id) return;
+        target = synced;
+      } catch (err: any) {
+        toast.error(err?.message || 'تعذر حفظ التعديلات قبل مشاركة التقرير مع المشرف');
+        return;
       }
     }
     setSupervisorReviewTarget({
@@ -1797,7 +2021,7 @@ export default function UnifiedActionBar({
         toast.error(shareResult.message, 'واتساب');
       }
     } catch (err: any) {
-      toast.error('فشل في إرسال التقرير عبر واتساب');
+      toast.error(err?.message || 'فشل في إرسال التقرير عبر واتساب');
     } finally {
       isSendingWhatsAppRef.current = false;
       setIsSendingWhatsApp(false);
@@ -1813,6 +2037,200 @@ export default function UnifiedActionBar({
     normalizedPhone,
     toast,
   ]);
+
+  // Execute manual WhatsApp send to the referring doctor (never marks patient sample DELIVERED)
+  const executeDoctorWhatsAppSend = useCallback(
+    async (activeFormat: 'image' | 'pdf') => {
+      if (isSendingDoctorWhatsAppRef.current) return;
+      const snapPre = latestRef.current;
+      const matchedDoc =
+        (snapPre.patient.doctorId && Array.isArray(snapPre.doctors)
+          ? snapPre.doctors.find((d) => String(d.id) === String(snapPre.patient.doctorId))
+          : null) ||
+        (snapPre.savedSample?.doctor &&
+        (!snapPre.patient.doctorId || String(snapPre.savedSample.doctor.id) === String(snapPre.patient.doctorId))
+          ? snapPre.savedSample.doctor
+          : null) ||
+        (!snapPre.savedSample?.doctorId &&
+        snapPre.savedSample?.patient?.referringDoctor &&
+        (!snapPre.patient.doctorId ||
+          String(snapPre.savedSample.patient.referringDoctor.id) === String(snapPre.patient.doctorId))
+          ? snapPre.savedSample.patient.referringDoctor
+          : null);
+      const docPhone = isValidWhatsAppPhone(matchedDoc?.phone || '')
+        ? normalizeIraqiPhone(matchedDoc?.phone || '')
+        : '';
+      const docName = String(
+        matchedDoc?.name || snapPre.patient.doctorName || snapPre.savedSample?.referringDoctorName || ''
+      ).trim();
+
+      if (!docPhone) {
+        toast.warning(
+          docName
+            ? `لا يوجد رقم هاتف صحيح مسجل للطبيب (${formatReferringDoctorLabel(docName)})`
+            : 'يرجى اختيار الطبيب المحيل والتأكد من توفر رقم هاتفه أولاً.'
+        );
+        return;
+      }
+
+      isSendingDoctorWhatsAppRef.current = true;
+      setIsSendingDoctorWhatsApp(true);
+      try {
+        if (autoSaveTimerRef.current) {
+          clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        if (inFlightSaveRef.current) {
+          try {
+            await inFlightSaveRef.current;
+          } catch {}
+        }
+
+        let target = latestRef.current.savedSample;
+        if (!target?.id) {
+          const liveNow = latestRef.current;
+          const liveHasName = liveNow.patient.name.trim().length > 0;
+          const liveHasAge = Boolean(
+            liveNow.patient.ageYears !== '' ||
+              liveNow.patient.ageMonths !== '' ||
+              liveNow.patient.ageDays !== '' ||
+              liveNow.patient.birthDate
+          );
+          const liveHasSex = liveNow.patient.gender === 'MALE' || liveNow.patient.gender === 'FEMALE';
+          const liveHasTests = liveNow.selectedTests.length > 0;
+          if (!(liveHasName && liveHasAge && liveHasSex && liveHasTests)) {
+            toast.warning('يرجى إكمال بيانات المريض أولاً قبل الإرسال للطبيب.');
+            return;
+          }
+          target = await executeCreateNewSample({ skipAutoWhatsApp: true, skipAutoPosReceipt: true });
+        } else {
+          target = (await syncIntoExistingSample(target.id, target.tests || [])) || target;
+        }
+        if (!target?.id) return;
+
+        const snap = latestRef.current;
+        const completedTestsList = snap.selectedTests.filter((t) => {
+          const val = snap.results[t.id]?.value;
+          return val !== undefined && val !== null && !isPlaceholderMissing(val);
+        });
+        const completedTestIds = completedTestsList.map((t) => t.id);
+        if (completedTestIds.length === 0) {
+          toast.warning('لا يمكن الإرسال للطبيب: يرجى إدخال نتيجة لفحص واحد على الأقل أولاً.');
+          return;
+        }
+
+        const currentLabName = labProfile?.labName || 'مختبر لابريو للتحليلات الطبية';
+        const ageStr = formatClinicalAge({
+          ageYears: snap.patient.ageYears === '' ? undefined : Number(snap.patient.ageYears),
+          ageMonths: snap.patient.ageMonths === '' ? undefined : Number(snap.patient.ageMonths),
+          ageDays: snap.patient.ageDays === '' ? undefined : Number(snap.patient.ageDays),
+          birthDate: snap.patient.birthDate || undefined,
+        });
+        const sexStr = snap.patient.gender === 'FEMALE' ? 'أنثى' : snap.patient.gender === 'MALE' ? 'ذكر' : '';
+        const patientMeta = [ageStr && ageStr !== '-' ? ageStr : '', sexStr].filter(Boolean).join(' • ');
+        const waLines = completedTestsList.map((t) => {
+          const r = snap.results[t.id];
+          const rawVal = String(r?.value || '').trim();
+          const isStructured = rawVal.startsWith('{') || rawVal.startsWith('[') || rawVal.includes('\n');
+          let resolvedFlag: string | undefined;
+          if (!isStructured && r) {
+            if (r.status === 'LOW') {
+              resolvedFlag = 'LOW';
+            } else if (r.status === 'HIGH') {
+              resolvedFlag = 'HIGH';
+            } else if (r.status === 'PANIC') {
+              resolvedFlag = r.arrow === '↓' ? 'PANIC_LOW' : 'PANIC_HIGH';
+            }
+          }
+          return {
+            name: t.name || t.code || 'Test',
+            value: isStructured ? 'التفاصيل الكاملة مرفقة في التقرير المصوّر أدناه' : rawVal,
+            unit: isStructured ? '' : (r?.unit || t.unit || ''),
+            flag: resolvedFlag,
+          };
+        });
+        const caption = buildDoctorResultWhatsAppMessage({
+          labName: currentLabName,
+          doctorName: docName,
+          patientName: snap.patient.name || 'المريض',
+          patientMeta,
+          sampleNumber: target.sampleNumber || target.id,
+          lines: waLines,
+        });
+
+        const docLabel = formatReferringDoctorLabel(docName);
+        toast.info(
+          activeFormat === 'pdf'
+            ? `جاري تجهيز ملف PDF وإرساله إلى واتساب ${docLabel}...`
+            : `جاري تجهيز التقرير وإرساله إلى واتساب ${docLabel}...`
+        );
+        const shareResult = await shareReportToWhatsApp({
+          sampleId: target.id,
+          phone: docPhone,
+          caption,
+          format: activeFormat,
+          paperSize: labProfile?.paperSize || 'A4',
+          testIds: completedTestIds,
+          recipientRole: 'DOCTOR',
+          doctorName: docName || undefined,
+          markDelivered: false,
+        });
+        if (
+          shareResult.ok &&
+          (shareResult.deliveryState === 'queued' || shareResult.deliveryState === 'opened_manual')
+        ) {
+          toast.warning(shareResult.message, 'واتساب الطبيب');
+        } else if (shareResult.ok) {
+          toast.success(shareResult.message, 'واتساب الطبيب');
+        } else {
+          toast.error(shareResult.message, 'واتساب الطبيب');
+        }
+      } catch (err: any) {
+        toast.error(err?.message || 'فشل في إرسال التقرير للطبيب المحيل عبر واتساب');
+      } finally {
+        isSendingDoctorWhatsAppRef.current = false;
+        setIsSendingDoctorWhatsApp(false);
+      }
+    },
+    [canSave, executeCreateNewSample, syncIntoExistingSample, labProfile, toast]
+  );
+
+  // Manual Send to Referring Doctor: 1-click direct when complete; confirm ONLY if tests are incomplete
+  const handleDoctorWhatsApp = useCallback(
+    (overrideFormat?: 'image' | 'pdf') => {
+      if (isSendingDoctorWhatsAppRef.current) return;
+      const activeFormat = overrideFormat || waFormat;
+      if (!hasDoctorSelected) {
+        toast.warning('يرجى اختيار الطبيب المحيل أولاً في بطاقة المريض.');
+        return;
+      }
+      if (!hasDoctorPhone) {
+        toast.warning(
+          `لا يوجد رقم هاتف مسجل للطبيب (${formatReferringDoctorLabel(doctorDisplayName)}) — يمكنك إضافة رقمه من بطاقة المريض.`
+        );
+        return;
+      }
+      if (completedCount === 0) {
+        toast.warning('لا يمكن الإرسال للطبيب: يرجى إدخال نتيجة لفحص واحد على الأقل أولاً.');
+        return;
+      }
+      if (missingDoctorTestsCount > 0) {
+        setPendingIncompleteDoctorSendFormat(activeFormat);
+        return;
+      }
+      void executeDoctorWhatsAppSend(activeFormat);
+    },
+    [
+      waFormat,
+      hasDoctorSelected,
+      hasDoctorPhone,
+      doctorDisplayName,
+      completedCount,
+      missingDoctorTestsCount,
+      executeDoctorWhatsAppSend,
+      toast,
+    ]
+  );
 
   // New Patient (F1): automatically saves current patient/order before starting a fresh patient
   const handleNewPatient = useCallback(async () => {
@@ -1906,6 +2324,8 @@ export default function UnifiedActionBar({
         handleReceipt();
       } else if (action === 'whatsapp') {
         handleWhatsApp();
+      } else if (action === 'doctor-whatsapp') {
+        handleDoctorWhatsApp();
       } else if (action === 'save') {
         handleSave();
       }
@@ -2000,7 +2420,7 @@ export default function UnifiedActionBar({
       window.removeEventListener('labryo-action', handleLabryoAction);
       window.removeEventListener('labryo-bind-saved-sample', handleBindSavedSample);
     };
-  }, [handleNewPatient, handlePrint, handleBarcode, handlePosReceipt, handleReceipt, handleWhatsApp, handleSave, labProfile, waFormat, toast, workspace]);
+  }, [handleNewPatient, handlePrint, handleBarcode, handlePosReceipt, handleReceipt, handleWhatsApp, handleDoctorWhatsApp, handleSave, labProfile, waFormat, toast, workspace]);
 
   return (
     <div
@@ -2413,6 +2833,59 @@ export default function UnifiedActionBar({
           >
             {waFormat === 'pdf' ? 'PDF' : 'صورة'}
           </button>
+          <button
+            type="button"
+            onClick={() => handleDoctorWhatsApp()}
+            disabled={!canSendDoctorWhatsApp}
+            aria-label="إرسال النتيجة يدوياً للطبيب المحيل عبر واتساب"
+            title={
+              !hasDoctorSelected
+                ? 'اختر الطبيب المحيل أولاً من بطاقة المريض'
+                : !hasDoctorPhone
+                  ? `لا يوجد رقم هاتف مسجل للطبيب (${formatReferringDoctorLabel(doctorDisplayName)})`
+                  : completedCount === 0
+                    ? 'أدخل نتيجة لفحص واحد على الأقل للإرسال للطبيب المحيل'
+                    : `إرسال التقرير يدوياً (${waFormat === 'pdf' ? 'PDF' : 'صورة'}) إلى واتساب ${formatReferringDoctorLabel(doctorDisplayName)} (${selectedDoctor?.phone || normalizedDoctorPhone})`
+            }
+            style={{
+              height: '34px',
+              padding: '0 7px',
+              backgroundColor: canSendDoctorWhatsApp ? 'rgba(2, 132, 199, 0.12)' : 'var(--bg-card-subtle)',
+              color: canSendDoctorWhatsApp ? '#0284c7' : 'var(--text-dim)',
+              border: canSendDoctorWhatsApp
+                ? '1px solid rgba(2, 132, 199, 0.45)'
+                : '1px solid var(--border-color)',
+              borderRadius: '7px',
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: canSendDoctorWhatsApp ? 'pointer' : 'not-allowed',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              transition: 'all 0.15s ease',
+            }}
+          >
+            {isSendingDoctorWhatsApp ? (
+              <Loader2 size={13} className="animate-spin" color="#0284c7" />
+            ) : (
+              <Stethoscope size={13} color={canSendDoctorWhatsApp ? '#0284c7' : 'currentColor'} />
+            )}
+            <span>للطبيب</span>
+            {hasDoctorPhone && (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: '6px',
+                  height: '6px',
+                  borderRadius: '50%',
+                  backgroundColor: completedCount > 0 ? '#16a34a' : '#0284c7',
+                  flexShrink: 0,
+                }}
+              />
+            )}
+          </button>
         </div>
 
         {/* Advisory Supervisor Review & Direct WhatsApp Share (non-blocking) */}
@@ -2807,11 +3280,35 @@ export default function UnifiedActionBar({
                   <CheckCircle2 size={12} color="var(--accent-teal)" />
                   #{savedSample.sampleNumber || savedSample.id}
                 </span>
+                {workspaceResultConflict && (
+                  <button
+                    type="button"
+                    onClick={() => void handleReloadConflictingSample()}
+                    title={workspaceResultConflict}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '2px 7px',
+                      borderRadius: '6px',
+                      border: '1px solid rgba(220, 38, 38, 0.45)',
+                      backgroundColor: 'rgba(220, 38, 38, 0.12)',
+                      color: '#b91c1c',
+                      fontSize: '10.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <span>تعارض — تحميل المحفوظ</span>
+                  </button>
+                )}
                 {isBoundSampleLocked && (
                   <button
                     type="button"
                     onClick={() => {
                       if (canOverrideBoundLock) {
+                        amendmentBase.current = savedSample;
                         setAmendReason('');
                         setAmendModalOpen(true);
                       } else {
@@ -2913,6 +3410,24 @@ export default function UnifiedActionBar({
           </span>
         </div>
       </div>
+
+      {pendingIncompleteDoctorSendFormat && (
+        <ConfirmModal
+          isOpen={Boolean(pendingIncompleteDoctorSendFormat)}
+          title="توجد فحوصات غير مكتملة"
+          message={`لا يزال هناك (${remainingCount}) فحص بدون نتيجة. هل تريد إرسال الفحوصات المكتملة فقط (${completedCount}/${selectedTests.length}) إلى واتساب ${formatReferringDoctorLabel(doctorDisplayName)} (${selectedDoctor?.phone || normalizedDoctorPhone})؟`}
+          confirmText="نعم، إرسال المكتمل للطبيب"
+          cancelText="إلغاء"
+          onConfirm={() => {
+            const fmt = pendingIncompleteDoctorSendFormat;
+            setPendingIncompleteDoctorSendFormat(null);
+            if (fmt) {
+              void executeDoctorWhatsAppSend(fmt);
+            }
+          }}
+          onCancel={() => setPendingIncompleteDoctorSendFormat(null)}
+        />
+      )}
 
       {showResetConfirm && (
         <ConfirmModal

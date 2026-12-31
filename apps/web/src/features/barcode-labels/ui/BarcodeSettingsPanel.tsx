@@ -18,6 +18,10 @@ import {
   Sparkles,
   ChevronDown,
   ChevronUp,
+  Search,
+  Settings2,
+  Wrench,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   BARCODE_LABEL_PRESETS,
@@ -39,6 +43,10 @@ import {
 import {
   getDesktopPrinters,
   getWorkstationId,
+  inspectDesktopPrinter,
+  isDesktopPrinterToolsAvailable,
+  openDesktopPrinterSettings,
+  type DesktopPrinterInspectionResult,
   type ElectronPrinterInfo,
 } from '../../../lib/printHelper';
 import {
@@ -98,6 +106,10 @@ export default function BarcodeSettingsPanel({
   const [loadingPrinters, setLoadingPrinters] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingPrint, setTestingPrint] = useState(false);
+  const [hasDesktopPrinterTools, setHasDesktopPrinterTools] = useState(false);
+  const [inspectingPrinter, setInspectingPrinter] = useState(false);
+  const [openingPrinterSettings, setOpeningPrinterSettings] = useState<'preferences' | 'properties' | null>(null);
+  const [printerDiag, setPrinterDiag] = useState<DesktopPrinterInspectionResult | null>(null);
 
   const initialEffective = useMemo(
     () => resolveEffectiveBarcodeProfile(labProfile, getWorkstationId()),
@@ -340,8 +352,51 @@ export default function BarcodeSettingsPanel({
   }, [labProfile]);
 
   useEffect(() => {
+    setHasDesktopPrinterTools(isDesktopPrinterToolsAvailable());
     void loadPrinters();
   }, [loadPrinters]);
+
+  const inspectSeqRef = useRef(0);
+
+  const handleInspectPrinter = async () => {
+    const seq = ++inspectSeqRef.current;
+    const targetPrinter = selectedPrinter;
+    setInspectingPrinter(true);
+    try {
+      const res = await inspectDesktopPrinter(targetPrinter);
+      if (inspectSeqRef.current !== seq) return;
+      setPrinterDiag(res);
+      if (!res.success) {
+        onNotify?.('error', res.error || 'تعذر قراءة إعدادات الطابعة من ويندوز');
+      }
+    } finally {
+      if (inspectSeqRef.current === seq) {
+        setInspectingPrinter(false);
+      }
+    }
+  };
+
+  const handleOpenPrinterSettings = async (mode: 'preferences' | 'properties') => {
+    setOpeningPrinterSettings(mode);
+    try {
+      const res = await openDesktopPrinterSettings({
+        deviceName: selectedPrinter,
+        mode,
+      });
+      if (res.success) {
+        onNotify?.(
+          'info',
+          mode === 'properties'
+            ? `تم فتح خصائص الطابعة (${res.printerName || selectedPrinter || 'الافتراضية'}) — افتح Advanced ← Printing Defaults لتثبيت المقاس`
+            : `تم فتح تفضيلات الطابعة (${res.printerName || selectedPrinter || 'الافتراضية'}) في ويندوز`
+        );
+      } else {
+        onNotify?.('error', res.error || 'تعذر فتح إعدادات الطابعة في ويندوز');
+      }
+    } finally {
+      setOpeningPrinterSettings(null);
+    }
+  };
 
   const effectiveDims = useMemo(
     () =>
@@ -1363,7 +1418,12 @@ export default function BarcodeSettingsPanel({
               <label style={labelStyle}>اختر طابعة الباركود المثبتة على هذا الجهاز</label>
               <select
                 value={selectedPrinter}
-                onChange={(e) => setSelectedPrinter(e.target.value)}
+                onChange={(e) => {
+                  inspectSeqRef.current += 1;
+                  setSelectedPrinter(e.target.value);
+                  setPrinterDiag(null);
+                  setInspectingPrinter(false);
+                }}
                 style={inputStyle}
               >
                 <option value="">الطابعة الافتراضية لنظام ويندوز</option>
@@ -1392,6 +1452,197 @@ export default function BarcodeSettingsPanel({
               </select>
             </div>
           </div>
+
+          {/* Windows Printer Direct Diagnostics & Quick Settings Launcher (Desktop Only) */}
+          {hasDesktopPrinterTools && (
+            <div
+              style={{
+                padding: '9px 11px',
+                borderRadius: '10px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--bg-input)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 800, color: 'var(--text-main)' }}>
+                  <Wrench size={14} color="#0284c7" />
+                  <span>أدوات فحص وضبط طابعة ويندوز السريعة</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={handleInspectPrinter}
+                    disabled={inspectingPrinter}
+                    style={{
+                      height: '30px',
+                      padding: '0 10px',
+                      borderRadius: '7px',
+                      border: '1px solid rgba(2, 132, 199, 0.45)',
+                      backgroundColor: 'rgba(2, 132, 199, 0.1)',
+                      color: '#0284c7',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: inspectingPrinter ? 'wait' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                    }}
+                  >
+                    {inspectingPrinter ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
+                    <span>فحص إعدادات الطابعة</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenPrinterSettings('preferences')}
+                    disabled={openingPrinterSettings !== null}
+                    title="فتح نافذة Printing Preferences مباشرة لضبط المقاس والوحدة MM وGap Height"
+                    style={{
+                      height: '30px',
+                      padding: '0 10px',
+                      borderRadius: '7px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-card)',
+                      color: 'var(--text-main)',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      cursor: openingPrinterSettings !== null ? 'wait' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                    }}
+                  >
+                    <Settings2 size={12} />
+                    <span>تفضيلات الطابعة (Preferences)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenPrinterSettings('properties')}
+                    disabled={openingPrinterSettings !== null}
+                    title="فتح Printer Properties مباشرة للوصول إلى Advanced → Printing Defaults حتى لو كانت رمادية في إعدادات ويندوز"
+                    style={{
+                      height: '30px',
+                      padding: '0 10px',
+                      borderRadius: '7px',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-card)',
+                      color: 'var(--text-main)',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      cursor: openingPrinterSettings !== null ? 'wait' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                    }}
+                  >
+                    <Sliders size={12} />
+                    <span>خصائص / الافتراضيات (Defaults)</span>
+                  </button>
+                </div>
+              </div>
+
+              {printerDiag && printerDiag.success && (() => {
+                const rawWinW = Number(printerDiag.paperWidthMm || 0);
+                const rawWinH = Number(printerDiag.paperHeightMm || 0);
+                // In .NET PageSettings, PaperSize stays Portrait even when Landscape=true;
+                // Bounds (or Landscape-swapped PaperSize) represents the actual printable dimensions.
+                const effWinW =
+                  Number(printerDiag.boundsWidthMm || 0) > 0
+                    ? Number(printerDiag.boundsWidthMm)
+                    : printerDiag.landscape
+                      ? rawWinH
+                      : rawWinW;
+                const effWinH =
+                  Number(printerDiag.boundsHeightMm || 0) > 0
+                    ? Number(printerDiag.boundsHeightMm)
+                    : printerDiag.landscape
+                      ? rawWinW
+                      : rawWinH;
+                const pGeom = resolveBarcodePhysicalGeometry(
+                  effectiveDims.widthMm,
+                  effectiveDims.heightMm,
+                  rotationDeg
+                );
+                const isSizeMatched =
+                  Math.abs(effWinW - pGeom.pageWidthMm) <= 2.5 &&
+                  Math.abs(effWinH - pGeom.pageHeightMm) <= 2.5;
+                const swappedMatch =
+                  !isSizeMatched &&
+                  Math.abs(effWinW - pGeom.pageHeightMm) <= 2.5 &&
+                  Math.abs(effWinH - pGeom.pageWidthMm) <= 2.5;
+
+                return (
+                  <div
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      border: `1px solid ${isSizeMatched ? 'rgba(5, 150, 105, 0.45)' : 'rgba(217, 119, 6, 0.5)'}`,
+                      backgroundColor: isSizeMatched
+                        ? 'rgba(5, 150, 105, 0.09)'
+                        : 'rgba(217, 119, 6, 0.1)',
+                      fontSize: '11.5px',
+                      lineHeight: 1.6,
+                      color: 'var(--text-main)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 900, color: isSizeMatched ? '#047857' : '#b45309' }}>
+                      {isSizeMatched ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+                      <span>
+                        {isSizeMatched
+                          ? `مقاس الطابعة الفعلي في ويندوز متطابق مع لابريو (${effWinW} × ${effWinH} mm)`
+                          : swappedMatch
+                            ? `تنبيه: الأبعاد الفعلية للطابعة في ويندوز (${effWinW} × ${effWinH} mm — ${printerDiag.landscape ? 'Landscape' : 'Portrait'}) معكوسة مقارنة بصفحة لابريو (${pGeom.pageWidthMm} × ${pGeom.pageHeightMm} mm)`
+                            : `تنبيه: الطابعة مضبوطة فعلياً في ويندوز على (${effWinW} × ${effWinH} mm) بينما صفحة لابريو (${pGeom.pageWidthMm} × ${pGeom.pageHeightMm} mm)!`}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                      الطابعة: <strong dir="ltr">{printerDiag.printerName}</strong>
+                      {printerDiag.paperName ? (
+                        <>
+                          {' '}· الورق: <strong dir="ltr">{printerDiag.paperName}</strong>
+                        </>
+                      ) : null}
+                      {' '}· الاتجاه: <strong dir="ltr">{printerDiag.landscape ? 'Landscape' : 'Portrait'}</strong>
+                      {printerDiag.dpiX && printerDiag.dpiX > 0 ? (
+                        <>
+                          {' '}· الدقة: <strong dir="ltr">{printerDiag.dpiX}×{printerDiag.dpiY || printerDiag.dpiX} DPI</strong>
+                        </>
+                      ) : null}
+                    </div>
+                    {!isSizeMatched && (
+                      <div style={{ fontSize: '11px', color: '#b45309', fontWeight: 700, marginTop: '3px' }}>
+                        اضغط «تفضيلات الطابعة» و«خصائص / الافتراضيات» لضبط المقاس على <code>{effectiveDims.widthMm}×{effectiveDims.heightMm}mm</code> مع <code>Unit: MM</code> و<code>Gap Height: 2mm</code>.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {printerDiag && !printerDiag.success && (
+                <div
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(220, 38, 38, 0.35)',
+                    backgroundColor: 'rgba(220, 38, 38, 0.08)',
+                    fontSize: '11.5px',
+                    color: '#dc2626',
+                    fontWeight: 700,
+                  }}
+                >
+                  {printerDiag.error || 'تعذر فحص إعدادات الطابعة.'}
+                </div>
+              )}
+
+              <div style={{ fontSize: '10.6px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                قاعدة ذهبية لطابعات <code>LABEL 8 / Xprinter / 4Barcode</code>: اجعل <code>Unit = MM</code>، و<code>Gap/Mark Height = 2mm</code> (وليس <code>0</code>)، وأطفئ <code>Halfton Print</code>، وكرّر المقاس داخل <code>Printing Defaults</code>.
+              </div>
+            </div>
+          )}
 
           {/* Per-Workstation Local Calibration Override */}
           <label
@@ -1520,7 +1771,7 @@ export default function BarcodeSettingsPanel({
           </div>
 
           {/* Orientation / Rotation, Driver Compatibility Mode & Print Mode */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1.1fr 0.9fr', gap: '10px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1.1fr 0.9fr', gap: '10px', alignItems: 'end' }}>
             <div>
               <label style={labelStyle}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -1562,15 +1813,15 @@ export default function BarcodeSettingsPanel({
             </div>
 
             <div>
-              <label style={labelStyle}>وضع التوافق مع تعريف الطابعة (Windows Driver)</label>
+              <label style={labelStyle}>وضع التوافق مع التعريف</label>
               <select
                 value={driverMode}
                 onChange={(e) => setDriverMode(e.target.value as BarcodeDriverMode)}
                 style={selectStyle}
               >
-                <option value="AUTO_EXACT">تلقائي قياسي (إرسال المقاس مباشرة — افتراضي)</option>
-                <option value="FORCE_LANDSCAPE">فرض أفقي (Landscape GDI — لحل الطباعة بالطول)</option>
-                <option value="USE_DRIVER_DEFAULTS">اعتماد مقاس تعريف ويندوز (LABEL 8 / 4Barcode)</option>
+                <option value="AUTO_EXACT">تلقائي قياسي (إرسال المقاس مباشرة)</option>
+                <option value="FORCE_LANDSCAPE">فرض أفقي (Landscape GDI)</option>
+                <option value="USE_DRIVER_DEFAULTS">اعتماد مقاس تعريف ويندوز (LABEL 8)</option>
               </select>
             </div>
 
@@ -1581,7 +1832,7 @@ export default function BarcodeSettingsPanel({
                 onChange={(e) => setPrintMode(e.target.value as BarcodePrintMode)}
                 style={selectStyle}
               >
-                <option value="SILENT">صامتة فورية (افتراضي)</option>
+                <option value="SILENT">صامتة فورية</option>
                 <option value="SYSTEM_DIALOG">حوار طباعة ويندوز</option>
                 <option value="PREVIEW_TAB">فتح صفحة المعاينة</option>
               </select>
@@ -1589,7 +1840,7 @@ export default function BarcodeSettingsPanel({
           </div>
 
           {/* Calibration & Copies */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '8px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '8px', alignItems: 'end' }}>
             <div>
               <label style={labelStyle}>إزاحة أفقية X (mm)</label>
               <input
@@ -1648,7 +1899,7 @@ export default function BarcodeSettingsPanel({
               >
                 {[70, 75, 80, 85, 90, 95, 100, 105, 110].map((pct) => (
                   <option key={pct} value={pct}>
-                    {pct}%{pct === 100 ? ' (افتراضي)' : ''}
+                    {pct}%
                   </option>
                 ))}
               </select>
@@ -1672,7 +1923,7 @@ export default function BarcodeSettingsPanel({
                 onChange={(e) => setBarcodeSymbology(e.target.value as any)}
                 style={selectStyle}
               >
-                <option value="CODE128">Code-128 فقط</option>
+                <option value="CODE128">Code-128</option>
                 <option value="CODE128_WITH_QR">Code-128 + QR</option>
               </select>
             </div>
@@ -1775,7 +2026,7 @@ export default function BarcodeSettingsPanel({
                     >
                       {[85, 90, 95, 100, 105, 110, 115, 120].map((pct) => (
                         <option key={pct} value={pct}>
-                          {pct}%{pct === 100 ? ' (افتراضي)' : ''}
+                          {pct}%
                         </option>
                       ))}
                     </select>

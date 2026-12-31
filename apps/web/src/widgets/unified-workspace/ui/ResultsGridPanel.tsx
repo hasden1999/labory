@@ -51,9 +51,20 @@ import {
   detectSpecializedClinicalForm,
   SpecializedClinicalFormType,
 } from '@/lib/testClassifier';
+import {
+  hasEffectiveCustomSimpleFormResult,
+  parseCustomSimpleFormResult,
+  resolveCustomSimpleFormForTest,
+  summarizeCustomSimpleFormResult,
+  type StoredCustomSimpleFormRecord,
+} from '@/lib/customSimpleForms';
 
 const ClinicalFormWorkstationModal = nextDynamic(
   () => import('@/components/workstations/ClinicalFormWorkstationModal'),
+  { ssr: false }
+);
+const CustomSimpleFormEntryModal = nextDynamic(
+  () => import('@/features/custom-simple-forms').then((m) => m.CustomSimpleFormEntryModal),
   { ssr: false }
 );
 
@@ -151,6 +162,12 @@ export default function ResultsGridPanel({
     testId: string;
     testCode?: string;
     testName: string;
+  } | null>(null);
+
+  const [activeCustomSimpleTest, setActiveCustomSimpleTest] = useState<{
+    testId: string;
+    testName: string;
+    formRecord: StoredCustomSimpleFormRecord | null;
   } | null>(null);
 
   const [openFormulaCalcId, setOpenFormulaCalcId] = useState<string | null>(null);
@@ -416,6 +433,18 @@ export default function ResultsGridPanel({
 
               const specialModalType = detectSpecialWorkstation(test);
               const specialMeta = specialModalType ? SPECIAL_WORKSTATION_META[specialModalType] : null;
+              const customSimpleFormRecord = !specialModalType
+                ? resolveCustomSimpleFormForTest({ ...test, resultValue: res.value }, labProfile)
+                : null;
+              const hasCustomSimplePayload = Boolean(
+                !specialModalType &&
+                  (customSimpleFormRecord || parseCustomSimpleFormResult(res.value))
+              );
+              const isCustomSimpleCompleted =
+                hasCustomSimplePayload && hasEffectiveCustomSimpleFormResult(res.value);
+              const customSimpleSummary = isCustomSimpleCompleted
+                ? summarizeCustomSimpleFormResult(res.value, customSimpleFormRecord?.activeDefinition)
+                : '';
 
               const effectiveAgeYears = typeof patient.ageYears === 'number' ? patient.ageYears : undefined;
               const effectiveAgeMonths = typeof patient.ageMonths === 'number' ? patient.ageMonths : undefined;
@@ -534,7 +563,11 @@ export default function ResultsGridPanel({
                           title={prevDate ? `تاريخ الفحص السابق: ${new Date(prevDate).toLocaleDateString('en-GB')}` : 'نتيجة الفحص السابق للمريض'}
                         >
                           <span>📊 النتيجة السابقة:</span>
-                          <span dir="ltr" style={{ fontWeight: 800 }}>{prevVal}</span>
+                          <span dir="ltr" style={{ fontWeight: 800 }}>
+                            {parseCustomSimpleFormResult(prevVal)
+                              ? summarizeCustomSimpleFormResult(prevVal) || 'نتيجة فحص مخصص سابقة'
+                              : prevVal}
+                          </span>
                           {prevDate && (
                             <span style={{ fontSize: '9.5px', color: '#64748b', fontWeight: 500 }} dir="ltr">
                               ({new Date(prevDate).toLocaleDateString('en-GB')})
@@ -563,7 +596,57 @@ export default function ResultsGridPanel({
 
                     {/* Column 2: Result Input or Specialized Form Button */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', paddingRight: '8px' }}>
-                      {specialModalType ? (
+                      {hasCustomSimplePayload ? (
+                        <button
+                          type="button"
+                          data-shift-nav="result"
+                          onClick={() =>
+                            setActiveCustomSimpleTest({
+                              testId: test.id,
+                              testName: test.name,
+                              formRecord: customSimpleFormRecord,
+                            })
+                          }
+                          title={customSimpleSummary || 'فتح فورمة الفحص البسيط المخصص'}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '6px',
+                            height: '32px',
+                            maxWidth: '240px',
+                            padding: '0 10px',
+                            backgroundColor: isCustomSimpleCompleted
+                              ? 'rgba(16, 185, 129, 0.14)'
+                              : 'rgba(15, 118, 110, 0.1)',
+                            color: isCustomSimpleCompleted ? 'var(--color-success)' : '#0f766e',
+                            border: isCustomSimpleCompleted
+                              ? '1px solid rgba(16, 185, 129, 0.4)'
+                              : '1px solid rgba(15, 118, 110, 0.35)',
+                            borderRadius: '6px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {isCustomSimpleCompleted ? (
+                            <>
+                              <CheckCircle2 size={13} color="var(--color-success)" />
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {customSimpleSummary || 'مكتمل (تعديل)'}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <FileText size={13} />
+                              <span>فورمة مخصصة</span>
+                            </>
+                          )}
+                        </button>
+                      ) : specialModalType ? (
                         <button
                           type="button"
                           data-shift-nav="result"
@@ -1470,6 +1553,23 @@ export default function ResultsGridPanel({
             setActiveSpecialTest(null);
           }}
           onClose={() => setActiveSpecialTest(null)}
+        />
+      )}
+
+      {activeCustomSimpleTest && (
+        <CustomSimpleFormEntryModal
+          isOpen={Boolean(activeCustomSimpleTest)}
+          formRecord={activeCustomSimpleTest.formRecord}
+          patientName={patient.name || 'Walk-in Patient'}
+          testName={activeCustomSimpleTest.testName}
+          initialJsonValue={results[activeCustomSimpleTest.testId]?.value || ''}
+          primaryColor={labProfile?.primaryColor}
+          paperSize={labProfile?.paperSize === 'A5' ? 'A5' : 'A4'}
+          onSave={(jsonString: string) => {
+            updateResultValue(activeCustomSimpleTest.testId, jsonString);
+            setActiveCustomSimpleTest(null);
+          }}
+          onClose={() => setActiveCustomSimpleTest(null)}
         />
       )}
     </div>

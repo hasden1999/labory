@@ -34,8 +34,12 @@ interface ShareReportParams {
   hidePrevious?: boolean;
   /** Skip Baileys WhatsApp Web session and force Desktop Direct Share with report images */
   bypassWhatsAppWeb?: boolean;
-  /** Whether sharing should also mark the sample as DELIVERED to the patient (default: true; set false for supervisor review shares) */
+  /** Whether sharing should also mark the sample as DELIVERED to the patient (default: true; set false for supervisor review or referring doctor shares) */
   markDelivered?: boolean;
+  /** Recipient role for WhatsApp result sharing (default: 'PATIENT'; 'DOCTOR' disables marking patient delivery and uses doctor greeting) */
+  recipientRole?: 'PATIENT' | 'DOCTOR';
+  /** Optional referring doctor display name when recipientRole is 'DOCTOR' */
+  doctorName?: string;
 }
 
 export interface ReportPdfParams {
@@ -357,14 +361,21 @@ export async function autoSendReportViaWhatsAppWeb({
   hidePrevious,
   forceSend = false,
   skipStatusPrecheck = false,
+  markDelivered,
+  recipientRole = 'PATIENT',
+  doctorName,
 }: ShareReportParams & { forceSend?: boolean; skipStatusPrecheck?: boolean }): Promise<ShareReportResult> {
+  const isDoctorRecipient = recipientRole === 'DOCTOR';
+  const effectiveMarkDelivered = isDoctorRecipient ? false : markDelivered !== false;
   const cleanPhone = normalizePhone(phone);
   if (!cleanPhone) {
     return {
       ok: false,
       mode: 'whatsapp_web',
       deliveryState: 'failed',
-      message: 'رقم هاتف المريض غير متوفر للإرسال التلقائي عبر واتساب.',
+      message: isDoctorRecipient
+        ? 'رقم هاتف الطبيب المحيل غير متوفر أو غير صالح للإرسال عبر واتساب.'
+        : 'رقم هاتف المريض غير متوفر للإرسال التلقائي عبر واتساب.',
     };
   }
 
@@ -446,6 +457,9 @@ export async function autoSendReportViaWhatsAppWeb({
           ...(Array.isArray(testIds) && testIds.length > 0 ? { testIds } : {}),
           ...(paperSize ? { paperSize } : {}),
           ...(hidePrevious ? { hidePrevious: true } : {}),
+          ...(isDoctorRecipient ? { recipientRole: 'DOCTOR' } : {}),
+          ...(isDoctorRecipient && doctorName ? { doctorName } : {}),
+          ...(!effectiveMarkDelivered ? { markDelivered: false } : {}),
           autoSend: !isManualDirect,
           directSend: isManualDirect,
           forceSend: isManualDirect,
@@ -475,7 +489,11 @@ export async function autoSendReportViaWhatsAppWeb({
         ok: true,
         mode: 'whatsapp_web',
         deliveryState: 'delivered',
-        message: sendData.message || 'تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض بنجاح ✓',
+        message:
+          sendData.message ||
+          (isDoctorRecipient
+            ? 'تم إرسال التقرير الطبي إلى واتساب الطبيب المحيل بنجاح ✓'
+            : 'تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض بنجاح ✓'),
       };
     }
     if ((sendRes.ok || sendRes.status === 202) && sendData?.queued) {
@@ -572,14 +590,20 @@ export async function shareReportToWhatsApp({
   hidePrevious,
   bypassWhatsAppWeb = false,
   markDelivered = true,
+  recipientRole = 'PATIENT',
+  doctorName,
 }: ShareReportParams): Promise<ShareReportResult> {
+  const isDoctorRecipient = recipientRole === 'DOCTOR';
+  const effectiveMarkDelivered = isDoctorRecipient ? false : markDelivered;
   const cleanPhone = normalizePhone(phone);
   if (!cleanPhone) {
     return {
       ok: false,
       mode: 'desktop',
       deliveryState: 'failed',
-      message: 'رقم الهاتف غير متوفر أو غير صالح.',
+      message: isDoctorRecipient
+        ? 'رقم هاتف الطبيب المحيل غير متوفر أو غير صالح.'
+        : 'رقم الهاتف غير متوفر أو غير صالح.',
     };
   }
 
@@ -620,6 +644,9 @@ export async function shareReportToWhatsApp({
             testIds,
             paperSize,
             hidePrevious,
+            markDelivered: effectiveMarkDelivered,
+            recipientRole,
+            doctorName,
             forceSend: true,
             skipStatusPrecheck: true,
           });
@@ -647,14 +674,16 @@ export async function shareReportToWhatsApp({
           } catch {
             window.open(desktopUrl, '_blank');
           }
-          if (markDelivered) {
+          if (effectiveMarkDelivered) {
             notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_PDF_HANDOFF');
           }
           return {
             ok: true,
             mode: 'desktop',
             deliveryState: 'opened_manual',
-            message: `تم تنزيل ملف PDF (${dl.fileName}) وفتح محادثة المريض في واتساب؛ يمكنك سحب الملف وإرساله مباشرة (أو ربط واتساب ويب من الإعدادات للإرسال المباشر).`,
+            message: isDoctorRecipient
+              ? `تم تنزيل ملف PDF (${dl.fileName}) وفتح محادثة الطبيب المحيل في واتساب؛ يمكنك سحب الملف وإرساله مباشرة (أو ربط واتساب ويب من الإعدادات للإرسال المباشر).`
+              : `تم تنزيل ملف PDF (${dl.fileName}) وفتح محادثة المريض في واتساب؛ يمكنك سحب الملف وإرساله مباشرة (أو ربط واتساب ويب من الإعدادات للإرسال المباشر).`,
           };
         }
       } else if (!isLoopback) {
@@ -700,7 +729,7 @@ export async function shareReportToWhatsApp({
         caption,
       });
       if (res?.success) {
-        if (markDelivered) {
+        if (effectiveMarkDelivered) {
           notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_ELECTRON');
         }
         return {
@@ -769,7 +798,7 @@ export async function shareReportToWhatsApp({
         }),
       });
       if (res.ok) {
-        if (markDelivered) {
+        if (effectiveMarkDelivered) {
           notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_SERVER');
         }
         return {
@@ -797,7 +826,7 @@ export async function shareReportToWhatsApp({
   } catch {
     window.open(desktopUrl, '_blank');
   }
-  if (markDelivered) {
+  if (effectiveMarkDelivered) {
     notifySampleDeliveredBestEffort(sampleId, 'WHATSAPP_DESKTOP_LINK');
   }
 

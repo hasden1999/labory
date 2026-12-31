@@ -5,8 +5,10 @@ import {
   ensureDbReady,
   isBuildPhase,
   isSqlitePrimaryEnabled,
+  recordAuditLogSql,
   updateSampleSql,
 } from './repos';
+import { formatReferringDoctorLabel } from './orderHelpers';
 import { withSqliteRetry } from './prisma';
 import { whatsappWebEngine, SendMediaResult } from './whatsappWebEngine';
 import { broadcastEvent } from './networkDeviceManager';
@@ -57,6 +59,8 @@ export interface WhatsAppOutboxPayload {
   sampleId?: string;
   sampleNumber?: number | string;
   patientName?: string;
+  recipientRole?: 'PATIENT' | 'DOCTOR';
+  doctorName?: string;
   items: OutboxMediaInputItem[];
   sentCount?: number;
   markDeliveredOnSuccess?: boolean;
@@ -82,6 +86,8 @@ export interface OutboxJobSummary {
   status: OutboxStatus;
   phone: string;
   patientName: string | null;
+  recipientRole?: 'PATIENT' | 'DOCTOR';
+  doctorName?: string | null;
   sampleId: string | null;
   sampleNumber: number | string | null;
   hasMedia: boolean;
@@ -659,10 +665,12 @@ export function computeOutboxIdempotencyKey(params: {
   channel: OutboxChannel;
   phone: string;
   sampleId?: string;
+  recipientRole?: 'PATIENT' | 'DOCTOR';
   items: OutboxMediaInputItem[];
 }): string {
   const hash = crypto.createHash('sha256');
-  hash.update(`${params.channel}:${params.phone}:${params.sampleId || ''}`);
+  const roleSuffix = params.recipientRole === 'DOCTOR' ? ':DOCTOR' : '';
+  hash.update(`${params.channel}:${params.phone}:${params.sampleId || ''}${roleSuffix}`);
   for (const item of params.items) {
     hash.update(`:${item.type}:${item.fileName || ''}:${item.caption || ''}:`);
     if (item.mediaBase64) {
@@ -771,6 +779,7 @@ export async function enqueueOutboxJob(params: {
       channel: params.channel,
       phone: params.payload.phone,
       sampleId: params.sampleId ?? params.payload.sampleId,
+      recipientRole: params.payload.recipientRole,
       items: params.payload.items,
     });
   let key = baseKey;
@@ -1173,6 +1182,22 @@ async function dispatchSingleOutboxRecord(
         } catch (sampleErr: any) {
           console.warn('[OutboxWorker] Failed to mark sample DELIVERED after background send:', sampleErr?.message);
         }
+      } else if (
+        parsedPayload.kind === 'WHATSAPP_RESULT' &&
+        parsedPayload.recipientRole === 'DOCTOR' &&
+        parsedPayload.sampleId
+      ) {
+        try {
+          const docLabel = formatReferringDoctorLabel(parsedPayload.doctorName);
+          await recordAuditLogSql({
+            action: 'DOCTOR_RESULT_SENT',
+            entity: 'SAMPLE',
+            entityId: parsedPayload.sampleId,
+            details: `إرسال مجدول (Outbox) لتقرير العينة #${parsedPayload.sampleNumber ?? parsedPayload.sampleId} (${parsedPayload.patientName || 'المريض'}) عبر واتساب إلى الطبيب المحيل ${docLabel} (${parsedPayload.phone}) — ${items.length} مرفق بدون تغيير حالة تسليم المريض`,
+          });
+        } catch (auditErr: any) {
+          console.warn('[OutboxWorker] Failed to record DOCTOR_RESULT_SENT audit log after background send:', auditErr?.message);
+        }
       }
       try {
         broadcastEvent('SYSTEM', 'UPDATE', 'whatsapp_outbox', {
@@ -1398,6 +1423,8 @@ function summarizeOutboxJobRecord(
 ): OutboxJobSummary {
   let phone = '';
   let patientName: string | null = null;
+  let recipientRole: 'PATIENT' | 'DOCTOR' = 'PATIENT';
+  let doctorName: string | null = null;
   let sampleNumber: number | string | null = null;
   let sampleId: string | null = job.sampleId || null;
   let hasMedia = false;
@@ -1412,6 +1439,13 @@ function summarizeOutboxJobRecord(
       patientName =
         typeof parsed.patientName === 'string' && parsed.patientName.trim()
           ? parsed.patientName.trim()
+          : null;
+      if (parsed.recipientRole === 'DOCTOR') {
+        recipientRole = 'DOCTOR';
+      }
+      doctorName =
+        typeof parsed.doctorName === 'string' && parsed.doctorName.trim()
+          ? parsed.doctorName.trim()
           : null;
       sampleNumber =
         parsed.sampleNumber !== undefined && parsed.sampleNumber !== null
@@ -1450,6 +1484,8 @@ function summarizeOutboxJobRecord(
     status: normalizeOutboxStatus(job.status),
     phone,
     patientName,
+    recipientRole,
+    doctorName,
     sampleId,
     sampleNumber,
     hasMedia,

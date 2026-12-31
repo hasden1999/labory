@@ -912,18 +912,25 @@ export function resolveApiRbacPolicy(pathname: string, method: string): ApiRbacR
 }
 
 function hasValidLoopbackBridgeSecret(request: Request): boolean {
-  const expected = (process.env.LABRYO_BRIDGE_SECRET || '').trim();
-  if (!expected || !isRequestFromLoopback(request)) return false;
+  if (!isRequestFromLoopback(request)) return false;
   const provided = (request.headers.get('x-labryo-bridge-secret') || '').trim();
   if (!provided) return false;
+  const candidates = [
+    (process.env.LABRYO_DEVICE_SECRET || '').trim(),
+    (process.env.LABRYO_BRIDGE_SECRET || '').trim(),
+  ].filter(Boolean);
+  if (candidates.length === 0) return false;
   const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length || a.length === 0) return false;
-  try {
-    return crypto.timingSafeEqual(a, b);
-  } catch {
-    return false;
+  for (const expected of candidates) {
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || a.length === 0) continue;
+    try {
+      if (crypto.timingSafeEqual(a, b)) return true;
+    } catch {
+      // ignore comparison error and check remaining candidates
+    }
   }
+  return false;
 }
 
 export interface EnforceApiRbacOptions {

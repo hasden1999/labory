@@ -490,6 +490,61 @@ export default function Step2LabIdentityLogo({
             ))}
           </div>
         </DesignerDisclosure>
+
+        <DesignerDisclosure
+          title="الزخرفة الجانبية المتجهية للورقة (إطار يمين ويسار آمن للطباعة)"
+          keywords="زخرفة جانبية اطار حافة يمين يسار كلاسيكي شريط sideOrnamentStyle sideOrnamentColor sideOrnamentWidthPx"
+          searchQuery={searchQuery}
+        >
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))', gap: '6px' }}>
+            {([
+              ['none', 'بدون زخرفة'],
+              ['classic_vine', 'زخرفة كلاسيكية'],
+              ['geometric_strip', 'شريط هندسي'],
+              ['double_rule', 'خطوط مزدوجة'],
+              ['clinical_dots', 'نقاط سريرية'],
+            ] as const).map(([id, label]) => (
+              <SegmentedOption
+                key={id}
+                active={state.sideOrnamentStyle === id}
+                title={label}
+                onClick={() => update({ sideOrnamentStyle: id })}
+              />
+            ))}
+          </div>
+
+          {state.sideOrnamentStyle !== 'none' && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '10px', marginTop: '8px' }}>
+              <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '9px', padding: '8px 10px' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, display: 'block', marginBottom: '5px' }}>لون الزخرفة الجانبية</span>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <input
+                    type="color"
+                    value={state.sideOrnamentColor}
+                    onChange={(e) => update({ sideOrnamentColor: e.target.value }, { coalesceKey: 'sideOrnamentColor' })}
+                    style={{ width: '32px', height: '28px', borderRadius: '6px', border: '1px solid var(--border-color)', cursor: 'pointer' }}
+                  />
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={state.sideOrnamentColor}
+                    onChange={(e) => update({ sideOrnamentColor: e.target.value }, { coalesceKey: 'sideOrnamentColor' })}
+                    className="input-control"
+                    style={{ height: '28px', fontSize: '11px', textAlign: 'center', fontWeight: 700, flex: 1 }}
+                  />
+                </div>
+              </div>
+              <DesignerRange
+                label="عرض الزخرفة الجانبية"
+                value={state.sideOrnamentWidthPx}
+                unit="px"
+                min={10}
+                max={28}
+                onChange={(v) => update({ sideOrnamentWidthPx: v }, { coalesceKey: 'sideOrnamentWidthPx' })}
+              />
+            </div>
+          )}
+        </DesignerDisclosure>
       </DesignerCard>
 
       {/* 3. Supervisors / Lab Directors */}
@@ -681,6 +736,137 @@ export default function Step2LabIdentityLogo({
             <span>إضافة مشرف آخر</span>
           </button>
         </div>
+
+        <DesignerDisclosure
+          title="توزيع المشرفَين المتجاورَين وأحجام الأسماء المستقلة (A4 / A5)"
+          keywords="مشرفين متجاورين توزيع مرن حجم اسم المشرف الاول الثاني supervisorsLayout side_by_side split_edges two_columns"
+          searchQuery={searchQuery}
+        >
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '6px' }}>
+            {([
+              ['default', 'الافتراضي (القالب)'],
+              ['split_edges', 'يمين ويسار الترويسة'],
+              ['side_by_side', 'متجاوران بمرونة'],
+              ['two_columns', 'عمودان متساويان'],
+              ['stacked', 'رأسي متتابع'],
+            ] as const).map(([modeId, label]) => (
+              <SegmentedOption
+                key={modeId}
+                active={state.supervisorsLayout.mode === modeId}
+                title={label}
+                onClick={() =>
+                  update((prev) => ({
+                    ...prev,
+                    supervisorsLayout: { ...prev.supervisorsLayout, mode: modeId },
+                  }))
+                }
+              />
+            ))}
+          </div>
+
+          {state.supervisorsLayout.mode !== 'default' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '8px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: '8px' }}>
+                <DesignerRange
+                  label="حجم اسم المشرف الأول"
+                  value={state.supervisorsLayout.primaryNameFontSizePx}
+                  unit="px"
+                  min={9}
+                  max={22}
+                  onChange={(v) =>
+                    update(
+                      (prev) => ({
+                        ...prev,
+                        supervisorsLayout: { ...prev.supervisorsLayout, primaryNameFontSizePx: v },
+                      }),
+                      { coalesceKey: 'sup-primary-size' }
+                    )
+                  }
+                />
+                <DesignerRange
+                  label="حجم اسم المشرف الثاني"
+                  value={state.supervisorsLayout.secondaryNameFontSizePx}
+                  unit="px"
+                  min={9}
+                  max={22}
+                  onChange={(v) =>
+                    update(
+                      (prev) => ({
+                        ...prev,
+                        supervisorsLayout: { ...prev.supervisorsLayout, secondaryNameFontSizePx: v },
+                      }),
+                      { coalesceKey: 'sup-secondary-size' }
+                    )
+                  }
+                />
+                <DesignerRange
+                  label="حجم اللقب والاختصاص"
+                  value={state.supervisorsLayout.titleFontSizePx}
+                  unit="px"
+                  min={8}
+                  max={16}
+                  onChange={(v) =>
+                    update(
+                      (prev) => ({
+                        ...prev,
+                        supervisorsLayout: { ...prev.supervisorsLayout, titleFontSizePx: v },
+                      }),
+                      { coalesceKey: 'sup-title-size' }
+                    )
+                  }
+                />
+                <DesignerRange
+                  label="المسافة بين المشرفَين"
+                  value={state.supervisorsLayout.gapPx}
+                  unit="px"
+                  min={6}
+                  max={48}
+                  onChange={(v) =>
+                    update(
+                      (prev) => ({
+                        ...prev,
+                        supervisorsLayout: { ...prev.supervisorsLayout, gapPx: v },
+                      }),
+                      { coalesceKey: 'sup-gap' }
+                    )
+                  }
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+                {([
+                  ['space_between', 'متباعد على الأطراف'],
+                  ['even_columns', 'أعمدة متساوية'],
+                  ['center_pair', 'متمركز متجاور'],
+                  ['compact', 'مدمج'],
+                ] as const).map(([distId, label]) => (
+                  <SegmentedOption
+                    key={distId}
+                    active={state.supervisorsLayout.distribution === distId}
+                    title={label}
+                    onClick={() =>
+                      update((prev) => ({
+                        ...prev,
+                        supervisorsLayout: { ...prev.supervisorsLayout, distribution: distId },
+                      }))
+                    }
+                  />
+                ))}
+              </div>
+
+              <ToggleRow
+                label="إظهار خط فاصل عمودي بين المشرفَين"
+                checked={state.supervisorsLayout.showDivider}
+                onChange={(checked) =>
+                  update((prev) => ({
+                    ...prev,
+                    supervisorsLayout: { ...prev.supervisorsLayout, showDivider: checked },
+                  }))
+                }
+              />
+            </div>
+          )}
+        </DesignerDisclosure>
       </DesignerCard>
 
       {/* 4. Contact Info & WhatsApp QR */}

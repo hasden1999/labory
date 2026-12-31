@@ -6,6 +6,7 @@
 
 import { isArchitecturalTemplate } from '@lab-manager/domain';
 import { generateBarcodePatternSvg, sanitizeCssColor, escapeHtml } from './PrintHeader';
+import { expandHexColor6, renderFlexibleSupervisorsHtml } from '../../../../../lib/appearanceThemePack';
 
 function sanitizeImgUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -193,17 +194,31 @@ export function renderUnifiedReportFooter(params: UnifiedFooterParams): string {
     const showSignLine = showFooterSignature && settings?.showSignLine !== false;
     const showStamp = showFooterSignature && settings?.showStamp !== false;
 
-    const cards = ownersList
+    const pHex = expandHexColor6(p, '#1e3a8a');
+    const flexibleFooterOwners = renderFlexibleSupervisorsHtml(ownersList, settings, {
+      paperSize,
+      nameColor: p,
+      titleColor: '#0f172a',
+      dividerColor: `${pHex}55`,
+      cardBorderColor: cardStyle === 'classic_clean' ? undefined : `${pHex}45`,
+      cardBg: cardStyle === 'signature_card' ? `${pHex}0c` : '#ffffff',
+      showSignLine,
+      isFooter: true,
+    });
+
+    const cards = flexibleFooterOwners
+      ? flexibleFooterOwners
+      : ownersList
       .map((o) => {
         let wrapCss = `padding:${isA5 ? '5px 9px' : '7px 13px'}; min-width:${isA5 ? '138px' : '195px'}; display:flex; align-items:center; justify-content:space-between; gap:10px;`;
         if (cardStyle === 'editorial_clean') {
-          wrapCss += ` background:#ffffff; border-right:3px solid ${p}; border-bottom:1.5px solid ${p}55;`;
+          wrapCss += ` background:#ffffff; border-right:3px solid ${p}; border-bottom:1.5px solid ${pHex}55;`;
         } else if (cardStyle === 'signature_card') {
-          wrapCss += ` background:${p}0c; border:1.5px solid ${p}55; border-top:3px solid ${p}; border-radius:8px;`;
+          wrapCss += ` background:${pHex}0c; border:1.5px solid ${pHex}55; border-top:3px solid ${p}; border-radius:8px;`;
         } else if (cardStyle === 'double_frame') {
-          wrapCss += ` background:#ffffff; border:2px double ${p}; outline:1px solid ${s}75; outline-offset:2px; border-radius:4px;`;
+          wrapCss += ` background:#ffffff; border:2px double ${p}; outline:1px solid ${expandHexColor6(s, '#3b82f6')}75; outline-offset:2px; border-radius:4px;`;
         } else {
-          wrapCss += ` border-bottom:1.5px solid ${p}75;`;
+          wrapCss += ` border-bottom:1.5px solid ${pHex}75;`;
         }
 
         const stampSize = isA5 ? 36 : 46;
@@ -219,9 +234,14 @@ export function renderUnifiedReportFooter(params: UnifiedFooterParams): string {
       })
       .join('');
 
+    const stampSizeFlex = isA5 ? 36 : 46;
+    const cardsContainer = flexibleFooterOwners
+      ? `<div data-supervisors-fullrow="1" style="flex:1; min-width:0; width:100%; box-sizing:border-box; display:flex; align-items:center; gap:10px;"><div style="flex:1; min-width:0;">${flexibleFooterOwners}</div>${showStamp ? renderStampVisual(settings, p, s, stampSizeFlex) : ''}</div>`
+      : `<div style="display:flex; flex-wrap:wrap; gap:8px; flex:1; justify-content:${justify};">${cards}</div>`;
+
     ownerHtml = `
       <div dir="rtl" style="display:flex; justify-content:space-between; align-items:flex-end; gap:12px; margin-bottom:${isA5 ? 5 : 8}px; position:relative; z-index:2;">
-        <div style="display:flex; flex-wrap:wrap; gap:8px; flex:1; justify-content:${justify};">${cards}</div>
+        ${cardsContainer}
         ${showFooterQr || showFooterBarcode ? `
           <div style="display:flex; align-items:center; gap:7px; flex-shrink:0;" dir="ltr">
             ${footerBarcodeHtml}

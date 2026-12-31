@@ -21,6 +21,21 @@ import {
   readSpecialFormLineSpacingPct,
   readUnitFontWeight,
 } from '../../../lib/printDesignExtensions';
+import {
+  DEFAULT_SUPERVISORS_LAYOUT,
+  importLegacyAppearanceJsonSafely,
+  buildAppearanceApplyPatch,
+  normalizeA5Overrides,
+  normalizeSupervisorsLayout,
+  readSideOrnamentColor,
+  readSideOrnamentStyle,
+  readSideOrnamentWidthPx,
+  sanitizeAppearanceBaselineRecord,
+  type AppearanceA5Overrides,
+  type AppearancePackBaselineRecord,
+  type SideOrnamentStyle,
+  type SupervisorsLayoutConfig,
+} from '../../../lib/appearanceThemePack';
 
 export const CBC_LAYOUT_TEMPLATES_LIST = [
   {
@@ -95,7 +110,7 @@ export const CURATED_PALETTES = [
 ];
 
 export const DEFAULT_REPORT_FOOTER =
-  'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).';
+  'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية.';
 
 /**
  * Ensures enabling the official report footer switch automatically populates
@@ -170,6 +185,12 @@ export interface DesignerSnapshot {
   showEdgeArt: boolean;
   labEmblem: 'microscope' | 'tubes' | 'dna' | 'badge' | 'blood' | 'none';
   emblemPlacement: 'header_corner' | 'with_logo' | 'watermark' | 'both';
+  sideOrnamentStyle: SideOrnamentStyle;
+  sideOrnamentColor: string;
+  sideOrnamentWidthPx: number;
+  supervisorsLayout: SupervisorsLayoutConfig;
+  a5Overrides?: AppearanceA5Overrides;
+  appearancePackBaseline?: AppearancePackBaselineRecord;
 
   // Paper & Margins
   paperSize: 'A4' | 'A5';
@@ -285,7 +306,7 @@ export function createInitialSnapshot(labProfile: LabProfile): DesignerSnapshot 
     labTagline: labProfile.labTagline || '',
     supervisors: resolveLabSupervisors(labProfile),
     labLicense: stripPlaceholderLicense(labProfile.labLicense),
-    accreditationBadge: labProfile.accreditationBadge || 'ISO 15189 Certified Lab',
+    accreditationBadge: typeof labProfile.accreditationBadge === 'string' ? labProfile.accreditationBadge : '',
     phone: labProfile.phone || '',
     whatsappNumber: labProfile.whatsappNumber || '',
     address: labProfile.address || '',
@@ -326,6 +347,12 @@ export function createInitialSnapshot(labProfile: LabProfile): DesignerSnapshot 
     showEdgeArt: labProfile.showEdgeArt ?? true,
     labEmblem: labProfile.labEmblem || 'microscope',
     emblemPlacement: labProfile.emblemPlacement || 'header_corner',
+    sideOrnamentStyle: readSideOrnamentStyle(labProfile),
+    sideOrnamentColor: readSideOrnamentColor(labProfile),
+    sideOrnamentWidthPx: readSideOrnamentWidthPx(labProfile),
+    supervisorsLayout: normalizeSupervisorsLayout((labProfile as any).supervisorsLayout),
+    a5Overrides: normalizeA5Overrides((labProfile as any).a5Overrides),
+    appearancePackBaseline: sanitizeAppearanceBaselineRecord((labProfile as any).appearancePackBaseline),
 
     paperSize: labProfile.paperSize === 'A5' ? 'A5' : 'A4',
     topMarginMm: labProfile.topMarginMm ?? 6,
@@ -460,7 +487,7 @@ export function hydrateSnapshotFromServerProfile(
     labTagline: labProfile.labTagline || '',
     supervisors: resolveLabSupervisors(labProfile),
     labLicense: stripPlaceholderLicense(labProfile.labLicense),
-    accreditationBadge: labProfile.accreditationBadge || 'ISO 15189 Certified Lab',
+    accreditationBadge: typeof labProfile.accreditationBadge === 'string' ? labProfile.accreditationBadge : '',
     phone: labProfile.phone || '',
     whatsappNumber: labProfile.whatsappNumber || '',
     address: labProfile.address || '',
@@ -503,6 +530,30 @@ export function hydrateSnapshotFromServerProfile(
     showEdgeArt: labProfile.showEdgeArt ?? true,
     labEmblem: labProfile.labEmblem || prev.labEmblem,
     emblemPlacement: labProfile.emblemPlacement || prev.emblemPlacement,
+    sideOrnamentStyle:
+      (labProfile as any).sideOrnamentStyle !== undefined
+        ? readSideOrnamentStyle(labProfile)
+        : prev.sideOrnamentStyle,
+    sideOrnamentColor:
+      (labProfile as any).sideOrnamentColor !== undefined
+        ? readSideOrnamentColor(labProfile)
+        : prev.sideOrnamentColor,
+    sideOrnamentWidthPx:
+      (labProfile as any).sideOrnamentWidthPx !== undefined
+        ? readSideOrnamentWidthPx(labProfile)
+        : prev.sideOrnamentWidthPx,
+    supervisorsLayout:
+      (labProfile as any).supervisorsLayout !== undefined
+        ? normalizeSupervisorsLayout((labProfile as any).supervisorsLayout)
+        : prev.supervisorsLayout,
+    a5Overrides:
+      (labProfile as any).a5Overrides !== undefined
+        ? normalizeA5Overrides((labProfile as any).a5Overrides)
+        : prev.a5Overrides,
+    appearancePackBaseline:
+      (labProfile as any).appearancePackBaseline !== undefined
+        ? sanitizeAppearanceBaselineRecord((labProfile as any).appearancePackBaseline)
+        : prev.appearancePackBaseline,
 
     paperSize: labProfile.paperSize === 'A5' || labProfile.paperSize === 'A4' ? labProfile.paperSize : prev.paperSize,
     topMarginMm: labProfile.topMarginMm ?? 6,
@@ -739,6 +790,12 @@ export function snapshotToSettingsPayload(s: DesignerSnapshot): Record<string, a
     showTagline: s.showTagline,
     showLabLicense: s.showLabLicense,
     showEdgeArt: s.showEdgeArt,
+    sideOrnamentStyle: s.sideOrnamentStyle,
+    sideOrnamentColor: s.sideOrnamentColor,
+    sideOrnamentWidthPx: Math.round(Number(s.sideOrnamentWidthPx) || 18),
+    supervisorsLayout: normalizeSupervisorsLayout(s.supervisorsLayout),
+    a5Overrides: s.a5Overrides ?? null,
+    appearancePackBaseline: s.appearancePackBaseline ?? null,
     logoSource: s.logoSource,
     emblemId: s.emblemId,
     emblemColorMode: s.emblemColorMode,
@@ -813,6 +870,12 @@ export function buildResetDesignSnapshot(current: DesignerSnapshot): DesignerSna
     showFooter: false,
     showFooterSignature: false,
     showEdgeArt: true,
+    sideOrnamentStyle: 'none',
+    sideOrnamentColor: '#1e3a8a',
+    sideOrnamentWidthPx: 18,
+    supervisorsLayout: { ...DEFAULT_SUPERVISORS_LAYOUT },
+    a5Overrides: undefined,
+    appearancePackBaseline: undefined,
     contactPlacement: 'footer',
     footerContactStyle: 'ribbon',
     contactFontSize: 12.5,
@@ -922,6 +985,12 @@ const SETTING_FIELD_LABELS_AR: Record<string, string> = {
   headerMotif: 'الزخرفة العلمية للترويسة',
   motifOpacity: 'شفافية الزخرفة',
   showEdgeArt: 'رسوم حواف الورقة',
+  sideOrnamentStyle: 'نمط الزخرفة الجانبية',
+  sideOrnamentColor: 'لون الزخرفة الجانبية',
+  sideOrnamentWidthPx: 'عرض الزخرفة الجانبية',
+  supervisorsLayout: 'توزيع المشرفين المتجاورين وأحجام الأسماء',
+  a5Overrides: 'تعديلات مقاس A5',
+  appearancePackBaseline: 'أصل حزمة المظهر المستوردة',
   labEmblem: 'رمز الزاوية الكلاسيكي',
   emblemPlacement: 'موضع رمز الزاوية',
   showLabName: 'إظهار اسم المختبر',
@@ -1029,6 +1098,29 @@ function formatDiffValueAr(key: string, val: unknown): string {
   }
   if (Array.isArray(val)) return `${val.length} عنصر`;
   if (typeof val === 'string' && val.startsWith('data:image/')) return 'صورة مرفوعة';
+  if (typeof val === 'object' && val !== null) {
+    const obj = val as Record<string, any>;
+    if (key === 'supervisorsLayout') {
+      const modeMap: Record<string, string> = {
+        default: 'افتراضي',
+        side_by_side: 'متجاوران',
+        split_edges: 'متقابلان على الطرفين',
+        two_columns: 'عمودان متساويان',
+        stacked: 'عمودي متراص',
+      };
+      const modeLbl = modeMap[String(obj.mode || 'default')] || String(obj.mode || 'افتراضي');
+      return `${modeLbl} (${obj.primaryNameFontSizePx ?? 14}/${obj.secondaryNameFontSizePx ?? 14}px)`;
+    }
+    if (key === 'a5Overrides') {
+      const definedKeys = Object.keys(obj).filter((k) => obj[k] !== undefined && obj[k] !== null);
+      return definedKeys.length > 0 ? `تخصيص A5 (${definedKeys.length} خاصية)` : 'فارغ';
+    }
+    if (key === 'appearancePackBaseline') {
+      return String(obj.packNameAr || obj.packId || 'حزمة مظهر مستوردة').slice(0, 40);
+    }
+    const keysCount = Object.keys(obj).length;
+    return keysCount > 0 ? `إعداد مركّب (${keysCount})` : 'فارغ';
+  }
   return String(val).slice(0, 40);
 }
 
@@ -1158,48 +1250,13 @@ export function assessSpecialFormOverflowRisk(params: {
 }
 
 export function mergeImportedSnapshot(raw: unknown, current: DesignerSnapshot): DesignerSnapshot | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, any>;
-  const allowedKeys = new Set(Object.keys(current));
-  const next: Record<string, any> = { ...current };
-  let appliedCount = 0;
-
-  for (const [k, v] of Object.entries(obj)) {
-    if (!allowedKeys.has(k) || v === undefined) continue;
-    if (k === 'supervisors' && Array.isArray(v)) {
-      next[k] = normalizeSupervisorsList(v);
-      appliedCount++;
-      continue;
-    }
-    if (k === 'tableColumns' && Array.isArray(v) && v.length > 0) {
-      next[k] = v;
-      appliedCount++;
-      continue;
-    }
-    const curVal = (current as any)[k];
-    if (typeof curVal === 'boolean') {
-      next[k] = Boolean(v);
-      appliedCount++;
-    } else if (typeof curVal === 'number') {
-      const n = Number(v);
-      if (Number.isFinite(n)) {
-        next[k] = n;
-        appliedCount++;
-      }
-    } else if (typeof curVal === 'string') {
-      next[k] = String(v);
-      appliedCount++;
-    } else {
-      next[k] = v;
-      appliedCount++;
-    }
-  }
-
-  if (appliedCount === 0) return null;
-  if (next.headerStyle && HEADER_STYLE_TO_TEMPLATE_MAP[next.headerStyle]) {
-    next.reportTemplate = HEADER_STYLE_TO_TEMPLATE_MAP[next.headerStyle];
-  }
-  return next as DesignerSnapshot;
+  const safeLegacy = importLegacyAppearanceJsonSafely(raw);
+  if (!safeLegacy.ok || !safeLegacy.pack) return null;
+  const { patch } = buildAppearanceApplyPatch(safeLegacy.pack, HEADER_STYLE_TO_TEMPLATE_MAP);
+  return {
+    ...current,
+    ...patch,
+  };
 }
 
 export function compressImageFileToDataUrl(file: File, maxDim: number): Promise<string> {

@@ -115,7 +115,7 @@ function getInvalidationPrefixesForMutation(cleanEndpoint: string): string[] | '
     return ['/settings'];
   }
   if (pathOnly.startsWith('/doctors')) {
-    return ['/doctors', '/financials', '/reports'];
+    return ['/doctors', '/samples', '/financials', '/reports'];
   }
   if (pathOnly.startsWith('/inventory')) {
     return ['/inventory', '/reports'];
@@ -164,6 +164,7 @@ export interface ApiRequestOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   forceRevalidate?: boolean;
+  ifMatch?: string;
 }
 
 const DEFAULT_API_TIMEOUT_MS = 20_000;
@@ -209,6 +210,10 @@ export async function apiRequest<T = any>(
   }
 
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : '/' + endpoint;
+  if (method !== 'GET' && /^\/samples\/[^/]+\/(results|amend)$/.test(cleanEndpoint) &&
+      options && 'ifMatch' in options && typeof options.ifMatch === 'string') {
+    headers['If-Match'] = options.ifMatch;
+  }
   const baseUrl = process.env.NEXT_PUBLIC_API_URL || '/api';
   const url = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) + cleanEndpoint : baseUrl + cleanEndpoint;
   const isBrowser = typeof window !== 'undefined';

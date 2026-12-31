@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { resultPrecondition } from '../../../../../lib/resultSafety';
 import {
   amendSampleResultsSql,
   isSqlitePrimaryEnabled,
@@ -105,6 +106,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
     const updated = await withAuditActor(request, () =>
       amendSampleResultsSql(existing.id, {
+        ...resultPrecondition(request, existing),
         reason,
         results: normalizedEntries,
         targetStatus,
@@ -132,6 +134,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
     return NextResponse.json(updated);
   } catch (err: any) {
+    if (err?.code === 'STALE_RESULTS' || err?.code === 'RESULT_CLEAR_CONFIRMATION') {
+      return safeApiErrorResponse(err, 'تعذّر حفظ التغييرات بأمان', {
+        status: err.status, code: err.code, allowSafeMessage: true,
+      });
+    }
     return safeApiErrorResponse(err, 'فشل إصدار التقرير الطبي المنقّح', {
       logTag: 'SampleAmendAPI',
     });

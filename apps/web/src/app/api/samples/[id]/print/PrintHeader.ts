@@ -12,6 +12,14 @@ import {
   renderArchitecturalEdgeArt,
   renderArchitecturalHeader,
 } from './ArchitecturalTemplates';
+import {
+  expandHexColor6,
+  isFullRowFlexibleSupervisorsMode,
+  renderFlexibleSupervisorsHtml,
+  renderSideOrnamentHtml,
+  resolveEffectiveA5AppearanceSettings,
+  resolveImportedAppearanceSampleIdColor,
+} from '../../../../../lib/appearanceThemePack';
 
 export function escapeHtml(str: string): string {
   if (!str) return '';
@@ -260,8 +268,10 @@ export function resolveEffectiveWatermarkConfig(settings: any, paperSize: 'A4' |
 export function renderReportWatermarkLayer(settings: any, paperSize: 'A4' | 'A5' = 'A4'): string {
   const s = settings || {};
   const edgeArt = renderArchitecturalEdgeArt(s, s.reportTemplate, paperSize);
-  const edgeArtHtml = edgeArt
-    ? `<div class="report-edge-art-layer" aria-hidden="true">${edgeArt}</div>`
+  const sideOrnament = renderSideOrnamentHtml(s, paperSize);
+  const combinedEdgeArt = `${edgeArt || ''}${sideOrnament}`;
+  const edgeArtHtml = combinedEdgeArt
+    ? `<div class="report-edge-art-layer" aria-hidden="true">${combinedEdgeArt}</div>`
     : '';
 
   const cfg = resolveEffectiveWatermarkConfig(s, paperSize);
@@ -485,6 +495,50 @@ export function renderPrintHeader(params: PrintHeaderParams): string {
     html = injectLegacyCornerEmblem(html, cornerHtml);
   }
 
+  // Independent full-width horizontal supervisors row for legacy/curated templates ONLY when
+  // an explicit horizontal flexible layout (`split_edges`, `side_by_side`, `two_columns`) is enabled.
+  if (!isPre && !isArch && isFullRowFlexibleSupervisorsMode(rawSettings)) {
+    const explicitOwnerPlacement =
+      typeof rawSettings.ownerPlacement === 'string' ? rawSettings.ownerPlacement.trim().toLowerCase() : '';
+    const showDoctorFlag =
+      (params.showDoctorInfo ?? true) &&
+      explicitOwnerPlacement !== 'footer' &&
+      explicitOwnerPlacement !== 'none';
+    if (showDoctorFlag) {
+      const fullRowSups: Array<{ name: string; title: string }> =
+        Array.isArray(params.supervisors) && params.supervisors.length > 0
+          ? params.supervisors
+              .map((s) => ({ name: String(s?.name || '').trim(), title: String(s?.title || '').trim() }))
+              .filter((s) => s.name || s.title)
+          : Array.isArray(rawSettings.supervisors) && rawSettings.supervisors.length > 0
+            ? rawSettings.supervisors
+                .map((s: any) => ({
+                  name: escapeHtml(String(s?.name || '').trim()),
+                  title: escapeHtml(String(s?.title || '').trim()),
+                }))
+                .filter((s: { name: string; title: string }) => s.name || s.title)
+            : params.safeDocName || params.safeDocTitle
+              ? [{ name: params.safeDocName, title: params.safeDocTitle }]
+              : [];
+      if (fullRowSups.length > 0) {
+        const isA5 = (params.paperSize || rawSettings.paperSize) === 'A5';
+        const isBw = rawSettings.printColorMode === 'BW_ARROWS';
+        const pCol = sanitizeCssColor(params.primaryCol || rawSettings.primaryColor, '#1e3a8a');
+        const pColHex = expandHexColor6(pCol, '#1e3a8a');
+        const flexRow = renderFlexibleSupervisorsHtml(fullRowSups, rawSettings, {
+          paperSize: isA5 ? 'A5' : 'A4',
+          nameColor: isBw ? '#000000' : pCol,
+          titleColor: '#334155',
+          dividerColor: isBw ? '#475569' : `${pColHex}40`,
+          fullWidthRow: true,
+        });
+        if (flexRow) {
+          html += `<div data-supervisors-fullrow="1" dir="rtl" style="width:100%; box-sizing:border-box; margin-top:-4px; margin-bottom:${isA5 ? 8 : 11}px; padding:${isA5 ? '5px 8px' : '6px 10px'}; border-bottom:1px solid ${isBw ? '#cbd5e1' : `${pColHex}28`}; position:relative; z-index:2;">${flexRow}</div>`;
+        }
+      }
+    }
+  }
+
   if (rawSettings.printColorMode === 'BW_ARROWS') {
     html = sanitizeHeaderHtmlForBwArrows(html);
   }
@@ -537,8 +591,11 @@ function renderPrintHeaderCore(params: PrintHeaderParams): string {
   const safeLicense = settings?.showLabLicense === false ? '' : sanitizeReportLicense(rawSafeLicense, true);
 
   const isA5 = (paperSize || settings?.paperSize) === 'A5';
+  const a5Eff = resolveEffectiveA5AppearanceSettings(settings, isA5 ? 'A5' : 'A4');
   const effLabFontSize = isA5
-    ? Math.max(13, Math.min(18, Math.round(labNameFontSize * 0.72)))
+    ? a5Eff.labNameFontSize !== undefined
+      ? Math.max(12, Math.round(a5Eff.labNameFontSize))
+      : Math.max(13, Math.min(18, Math.round(labNameFontSize * 0.72)))
     : labNameFontSize;
 
   const barcodeEnabled = params.showBarcode ?? (settings?.showBarcode !== false);
@@ -549,7 +606,11 @@ function renderPrintHeaderCore(params: PrintHeaderParams): string {
 
   const rawPadY = Number(settings?.headerPaddingY ?? 12);
   const padY = Number.isFinite(rawPadY) ? Math.max(4, Math.min(36, rawPadY)) : 12;
-  const effPadY = isA5 ? Math.max(4, Math.round(padY * 0.72)) : padY;
+  const effPadY = isA5
+    ? a5Eff.headerPaddingY !== undefined
+      ? Math.max(0, Math.min(36, Math.round(a5Eff.headerPaddingY)))
+      : Math.max(4, Math.round(padY * 0.72))
+    : padY;
 
   const renderHeaderBarcodeBadge = (compact = isA5) =>
     barcodeEnabled && barcodePosition === 'HEADER'
@@ -635,7 +696,7 @@ function renderPrintHeaderCore(params: PrintHeaderParams): string {
     hasAnyContactText &&
     explicitContactPlacement !== 'footer' &&
     explicitContactPlacement !== 'none';
-  const showDoctorInfo =
+  const rawShowDoctorInfoEffective =
     rawShowDoctorInfo &&
     explicitOwnerPlacement !== 'footer' &&
     explicitOwnerPlacement !== 'none';
@@ -644,7 +705,7 @@ function renderPrintHeaderCore(params: PrintHeaderParams): string {
     (showLabName && safeLabName) ||
     showLabSubtitle ||
     showContactInfo ||
-    showDoctorInfo ||
+    rawShowDoctorInfoEffective ||
     (qrEnabled && qrPosition === 'HEADER') ||
     (barcodeEnabled && barcodePosition === 'HEADER');
   if (!hasHeaderContent) {
@@ -674,6 +735,12 @@ function renderPrintHeaderCore(params: PrintHeaderParams): string {
     }
     return [];
   })();
+
+  const useFullRowLegacySups =
+    rawShowDoctorInfoEffective &&
+    resolvedSupervisors.length > 0 &&
+    isFullRowFlexibleSupervisorsMode(settings);
+  const showDoctorInfo = useFullRowLegacySups ? false : rawShowDoctorInfoEffective;
 
   const isMultiSup = resolvedSupervisors.length > 1;
   const useTwoColSupGrid = resolvedSupervisors.length >= 4 && !isA5;
@@ -708,6 +775,16 @@ function renderPrintHeaderCore(params: PrintHeaderParams): string {
         : [];
 
     if (list.length === 0) return '';
+
+    const flexibleSupHtml = renderFlexibleSupervisorsHtml(list, settings, {
+      paperSize: isA5 ? 'A5' : 'A4',
+      nameColor: primaryCol,
+      titleColor: '#334155',
+      dividerColor,
+    });
+    if (flexibleSupHtml) {
+      return flexibleSupHtml;
+    }
 
     if (list.length === 1) {
       const sup = list[0];
@@ -3120,7 +3197,10 @@ export function renderPatientMetaBox(params: PatientMetaBoxParams): string {
   const safePrimaryCol = sanitizeCssColor(primaryCol, '#0284c7');
   const boxBorder = sanitizeCssColor(settings?.borderColor, '#cbd5e1');
   const classicBoxBorder = sanitizeCssColor(settings?.borderColor, '#0f172a');
-  const sampleIdColor = sanitizeCssColor(settings?.headerBgColor, safePrimaryCol);
+  const importedPackSampleIdColor = resolveImportedAppearanceSampleIdColor(settings, safePrimaryCol);
+  const sampleIdColor = importedPackSampleIdColor
+    ? sanitizeCssColor(importedPackSampleIdColor, '#0f172a')
+    : sanitizeCssColor(settings?.headerBgColor, safePrimaryCol);
   const barcodeEnabled = settings?.showBarcode !== false;
   const barcodePosition = String(settings?.barcodePosition || 'HEADER').toUpperCase();
   const showPatientBarcode = barcodeEnabled && barcodePosition === 'PATIENT_BOX';

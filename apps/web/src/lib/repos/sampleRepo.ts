@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import { emptyResult, nextResultTimestamp, resultTag, staleResultMessage } from '../resultSafety';
+import { hasAbnormalCustomSimpleFormResult } from '../customSimpleForms';
 import { Prisma, PrismaClient } from '@prisma/client';
 import {
   calculateIndirectBilirubin,
@@ -289,6 +291,16 @@ function formatSampleRow(
         gender: s.patient.gender ?? 'ذكر',
         referringDoctorId: s.patient.referringDoctorId ?? null,
         referringDoctorName: s.patient.referringDoctorName ?? null,
+        ...(s.patient.referringDoctor
+          ? {
+              referringDoctor: {
+                id: String(s.patient.referringDoctor.id),
+                name: String(s.patient.referringDoctor.name || ''),
+                phone: s.patient.referringDoctor.phone ?? null,
+                specialty: s.patient.referringDoctor.specialty ?? null,
+              },
+            }
+          : {}),
         companyName: s.patient.companyName ?? null,
         address: s.patient.address ?? null,
         notes: s.patient.notes ?? null,
@@ -1238,7 +1250,7 @@ export async function listSamplesSql(filter: ListSamplesFilter = {}): Promise<{
                   },
                 }
               : {
-                  patient: true,
+                  patient: { include: { referringDoctor: true } },
                   doctor: true,
                   tests: true,
                 },
@@ -3289,6 +3301,8 @@ function applyResultsToInMemorySample(
 async function executeSaveOrAmendResultsSql(
   sampleId: string,
   input: {
+    expectedResultTag?: string;
+    conditionalWrite?: boolean;
     tests?: SaveSampleResultEntry[] | Record<string, SaveSampleResultEntry>;
     results?: SaveSampleResultEntry[] | Record<string, SaveSampleResultEntry>;
     markReady?: boolean;
@@ -3328,6 +3342,11 @@ async function executeSaveOrAmendResultsSql(
         });
         if (!sample) return null;
 
+        // Check inside the transaction, including on SQLite retries. Never rebase an old
+        // browser draft on a newer API lookup or on a later device import.
+        if (input.expectedResultTag !== undefined && input.expectedResultTag !== resultTag(sample)) {
+          throw Object.assign(new Error(staleResultMessage), { code: 'STALE_RESULTS', status: 412 });
+        }
         const effectiveClinicalContextJson =
           input.clinicalContext !== undefined
             ? serializeSampleClinicalContext(input.clinicalContext)
@@ -3337,7 +3356,11 @@ async function executeSaveOrAmendResultsSql(
           effectiveClinicalContextJson !== ((sample as any).clinicalContextJson ?? null);
 
         // Batch 7B (AUD-31 / AUD-123): Block direct post-print / post-verification clinical edits.
-        if (!amendmentCtx && isPostPrintLockEnabled(lockSettings) && isSampleClinicallyLocked(sample)) {
+        // Automatic writes and imported results always require a formal post-print
+        // amendment. The existing setting also covers legacy direct manual edits.
+        const protectPrintedResults =
+          isPostPrintLockEnabled(lockSettings) || sample.tests.some((t) => t.isAutoImported);
+        if (!amendmentCtx && protectPrintedResults && isSampleClinicallyLocked(sample)) {
           const explicitTarget =
             typeof input.targetStatus === 'string' ? input.targetStatus.trim().toUpperCase() : '';
           const prevStatusUpper = String(sample.status || '').toUpperCase();
@@ -3367,8 +3390,8 @@ async function executeSaveOrAmendResultsSql(
               if (!matched) continue;
               const existingVal = String(matched.resultValue ?? '').trim();
               const incomingVal =
-                entry.resultValue !== undefined && entry.resultValue !== null
-                  ? String(entry.resultValue).trim()
+                entry.resultValue !== undefined
+                  ? String(entry.resultValue ?? '').trim()
                   : existingVal;
               if (existingVal !== '') {
                 const valueChanged = incomingVal !== existingVal;
@@ -3482,8 +3505,22 @@ async function executeSaveOrAmendResultsSql(
           );
           if (!st) continue;
 
-          const nextValue = entry.resultValue !== undefined ? entry.resultValue : st.resultValue;
+          const nextValue = entry.resultValue === undefined ? st.resultValue :
+            emptyResult(entry.resultValue) ? '' : entry.resultValue;
           const hasValue = nextValue != null && String(nextValue).trim() !== '';
+          // An explicit reset carries PENDING. HTTP resets also need the reviewed
+          // revision. Internal formal amendments already carry a validated reason.
+          const confirmedReset = entry.status === 'PENDING' && input.conditionalWrite !== false;
+          const formalReset = amendmentCtx && input.conditionalWrite === undefined;
+          if (String(st.resultValue ?? '').trim() && !hasValue && !confirmedReset && !formalReset) {
+            throw Object.assign(new Error('لم تُمسح النتيجة المحفوظة. استخدم الحفظ اليدوي وأكّد المسح صراحةً.'), {
+              code: 'RESULT_CLEAR_CONFIRMATION', status: 422,
+            });
+          }
+          if (input.conditionalWrite === false && st.isAutoImported &&
+              String(st.resultValue ?? '') !== String(nextValue ?? '') && !amendmentCtx) {
+            throw Object.assign(new Error(staleResultMessage), { code: 'STALE_RESULTS', status: 412 });
+          }
 
           const liveTest = st.test
             ? {
@@ -3559,13 +3596,17 @@ async function executeSaveOrAmendResultsSql(
               })
             : null;
 
+          const customSimpleAbnormal = hasValue
+            ? hasAbnormalCustomSimpleFormResult(String(nextValue))
+            : false;
+
           const evalFlags = {
             isAbnormal:
               manualFlagOverride === 'ABNORMAL'
                 ? true
                 : manualFlagOverride === 'NORMAL'
                   ? false
-                  : numericEvalFlags.isAbnormal || Boolean(qualEval?.isAbnormal),
+                  : numericEvalFlags.isAbnormal || Boolean(qualEval?.isAbnormal) || customSimpleAbnormal,
             isCritical: numericEvalFlags.isCritical,
           };
 
@@ -3890,6 +3931,7 @@ async function executeSaveOrAmendResultsSql(
         const savedSample = await tx.sample.update({
           where: { id: sample.id },
           data: {
+            updatedAt: nextResultTimestamp(sample),
             status: nextSampleStatus,
             ...(nextSampleStatus === 'DELIVERED' ? { deliveredAt: sample.deliveredAt ?? now } : {}),
             ...(isVerifyingNow || (amendmentCtx && (nextSampleStatus === 'VERIFIED' || nextSampleStatus === 'DELIVERED'))
@@ -3980,6 +4022,8 @@ export async function saveSampleResultsSql(
     enteredById?: string;
     notes?: string;
     clinicalContext?: SampleClinicalContext | string | null;
+    expectedResultTag?: string;
+    conditionalWrite?: boolean;
   }
 ): Promise<any | null> {
   return executeSaveOrAmendResultsSql(sampleId, input, null);
@@ -3999,6 +4043,8 @@ export async function amendSampleResultsSql(
     targetStatus?: string;
     notes?: string;
     clinicalContext?: SampleClinicalContext | string | null;
+    expectedResultTag?: string;
+    conditionalWrite?: boolean;
   }
 ): Promise<any | null> {
   const cleanReason = typeof input.reason === 'string' ? input.reason.trim() : '';

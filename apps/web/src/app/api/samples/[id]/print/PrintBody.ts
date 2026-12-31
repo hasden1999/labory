@@ -36,6 +36,12 @@ import {
   readSpecialFormLineSpacingPct,
   readUnitFontWeight,
 } from '../../../../../lib/printDesignExtensions';
+import {
+  hasEffectiveCustomSimpleFormResult,
+  parseCustomSimpleFormResult,
+  renderCustomSimpleFormBodyHtml,
+  resolveCustomSimpleFormForTest,
+} from '../../../../../lib/customSimpleForms';
 import { resolveDisplayCategorySection } from '../../../../../lib/sectionDisplay';
 import {
   renderCbcTemplate,
@@ -1532,8 +1538,24 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     }
     return null;
   };
+  const isCustomSimpleFormItem = (t: any): boolean =>
+    Boolean(parseCustomSimpleFormResult(t?.resultValue) || resolveCustomSimpleFormForTest(t, settings));
   const specializedClinicalTests = allTests.filter((t: any) => detectFormType(t) !== null);
-  const generalTests = allTests.filter((t: any) => isGeneralTest(t) && detectFormType(t) === null);
+  const customSimpleFormTests = allTests.filter(
+    (t: any) =>
+      !isCbcTest(t) &&
+      !isSfaTest(t) &&
+      !isGueTest(t) &&
+      !isGseTest(t) &&
+      !isAmhTest(t) &&
+      !isBhcgTest(t) &&
+      !isCultureTest(t) &&
+      detectFormType(t) === null &&
+      isCustomSimpleFormItem(t)
+  );
+  const generalTests = allTests.filter(
+    (t: any) => isGeneralTest(t) && detectFormType(t) === null && !isCustomSimpleFormItem(t)
+  );
 
   // Section visibility flags based on ?section= query param (defaults to 'all')
   const sec = sectionParam || 'all';
@@ -1550,6 +1572,9 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
     (sec === 'all' ||
       sec === 'specialized' ||
       ['blood_film', 'body_fluid', 'stone_analysis', 'coag_profile', 'ogtt_curve', 'hvs_swab', 'hvs'].includes(sec));
+  const shouldRenderCustomSimpleForms =
+    customSimpleFormTests.length > 0 &&
+    (sec === 'all' || sec === 'specialized' || sec === 'custom_simple');
 
   // Patient prior visits for Historical Delta display on report
   const patId = sample.patientId || sample.patient?.id;
@@ -6053,6 +6078,44 @@ export function renderPrintBodyPages(params: PrintBodyParams): string[] {
         `);
         });
       }
+    }
+  }
+
+  // 9. Simple Custom Test Form Packs (`labryo.simple_test_form.v1` — e.g. Breast Discharge / Swabs)
+  if (shouldRenderCustomSimpleForms) {
+    for (const cfTest of customSimpleFormTests) {
+      // Clinical Safety: NEVER render or fabricate an empty or notes-only custom simple form
+      if (!hasEffectiveCustomSimpleFormResult(cfTest?.resultValue)) continue;
+      const parsedRes = parseCustomSimpleFormResult(cfTest?.resultValue);
+      if (!parsedRes) continue;
+      const resolvedRecord = resolveCustomSimpleFormForTest(cfTest, settings);
+      // Protect historical reports: always prioritize the frozen `_snapshot` embedded in saved results
+      const effectiveDef = parsedRes._snapshot || resolvedRecord?.activeDefinition;
+      if (!effectiveDef) continue;
+      const bodyHtml = renderCustomSimpleFormBodyHtml({
+        definition: effectiveDef,
+        values: parsedRes.values,
+        notes: parsedRes.notes,
+        primaryColor: primaryCol,
+        paperSize: isA5 ? 'A5' : 'A4',
+        printColorMode: settings?.printColorMode === 'BW_ARROWS' ? 'BW_ARROWS' : 'COLOR',
+        lineSpacingPct: specialFormLineSpacingPct,
+        schemaVersion: parsedRes._schemaVersion || resolvedRecord?.localVersion,
+      });
+
+      renderedPages.push(`
+        <div class="${containerClass}${renderedPages.length > 0 ? ' page-break' : ''}">
+          ${renderWatermark()}
+          <div class="report-main-content">
+            ${renderPrintHeader(headerParams)}
+            ${renderPatientMetaBox(patientBoxParams)}
+            ${bodyHtml}
+          </div>
+          <div class="report-footer-pinned">
+            ${renderFooter(safeFooter, safeLabName)}
+          </div>
+        </div>
+      `);
     }
   }
 

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { emptyResult, staleResultMessage } from '../../lib/resultSafety';
 import { 
   X, 
   Check, 
@@ -560,7 +561,13 @@ export default function CbcModal({
 
   // Tab State: 'ERYTHROID' | 'LEUKOCYTES' | 'PLATELETS'
   const [activeTab, setActiveTab] = useState<'ERYTHROID' | 'LEUKOCYTES' | 'PLATELETS'>('ERYTHROID');
-  const [data, setData] = useState<CbcAnalysisData>(EMPTY_CBC_DATA);
+  const [data, loadData] = useState<CbcAnalysisData>(EMPTY_CBC_DATA);
+  const edited = useRef(false);
+  const source = useRef({ sampleId: sample?.id, value: initialValue });
+  const setData = (next: React.SetStateAction<CbcAnalysisData>) => {
+    edited.current = true;
+    loadData(next);
+  };
   const [autoFilledIndices, setAutoFilledIndices] = useState<CbcAutoFilledFlags>({});
   const [saving, setSaving] = useState(false);
   const [showQuickPaste, setShowQuickPaste] = useState(false);
@@ -602,7 +609,25 @@ export default function CbcModal({
   const resolvedSampleNumber = sampleNumber || sample?.sampleNumber || sample?.id || '---';
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      edited.current = false;
+      return;
+    }
+    if (edited.current) {
+      const isBenignNewIntakeBind =
+        source.current.sampleId === 'new-intake' &&
+        Boolean(sample?.id && sample.id !== 'new-intake') &&
+        source.current.value === initialValue;
+      if (isBenignNewIntakeBind) {
+        source.current = { sampleId: sample?.id, value: initialValue };
+        return;
+      }
+      if (source.current.value !== initialValue || source.current.sampleId !== sample?.id) {
+        toast.warning('وصل تحديث أثناء تحرير صورة الدم. احتفظ بتعديلاتك وراجع النتيجة الجديدة قبل المتابعة.');
+      }
+      return;
+    }
+    source.current = { sampleId: sample?.id, value: initialValue };
     let cancelled = false;
 
     const storedDev = getLastSelectedCbcDevice();
@@ -614,11 +639,11 @@ export default function CbcModal({
         devToUse = detected;
         hasExplicitSampleDevice = true;
       }
-      setData(parseCbc(initialValue));
+      loadData(parseCbc(initialValue));
       setAutoFilledIndices({});
     } else {
       // Clean empty form for new sample!
-      setData({ ...EMPTY_CBC_DATA });
+      loadData({ ...EMPTY_CBC_DATA });
       setAutoFilledIndices({});
     }
     setSelectedDevice(devToUse);
@@ -1437,20 +1462,32 @@ export default function CbcModal({
 
   const handleSaveAndApply = async () => {
     try {
+      const isBenignNewIntakeBind =
+        source.current.sampleId === 'new-intake' &&
+        Boolean(sample?.id && sample.id !== 'new-intake') &&
+        source.current.value === initialValue;
+      if (isBenignNewIntakeBind) {
+        source.current = { sampleId: sample?.id, value: initialValue };
+      }
+      if (source.current.value !== initialValue || source.current.sampleId !== sample?.id) {
+        toast.error(staleResultMessage);
+        return;
+      }
       setSaving(true);
       const payloadToSave: CbcAnalysisData = {
         ...data,
         diagnosticReportMode: cbcDiagMode,
         diagnosticReportText: isCbcDiagEnabled ? effectiveCbcDiagText.trim() : (data.diagnosticReportText || ''),
       };
-      const serialized = serializeCbc(payloadToSave, selectedDevice);
+      const report = serializeCbc(payloadToSave, selectedDevice);
+      const serialized = emptyResult(report) ? '' : report;
       if (onSave) {
         await onSave(serialized, isAbnormal);
       }
       if (onApply) {
         onApply(serialized, payloadToSave);
       }
-      toast.success('تم حفظ وإدراج تقرير فحص الدم الكامل (CBC) بنجاح!', 'تم الحفظ');
+      toast.info(serialized ? 'أُدرجت صورة الدم في شاشة النتائج.' : 'لتأكيد مسح النتيجة استخدم زر الحفظ في شاشة النتائج.');
       onClose();
     } catch (err: any) {
       toast.error(err.message || 'فشل حفظ النتائج', 'خطأ');

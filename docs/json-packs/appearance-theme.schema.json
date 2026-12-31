@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labryo.local/schemas/appearance-theme.v1.schema.json",
+  "title": "Labryo Appearance-Only Theme Pack (v1)",
+  "description": "Strict appearance-only design pack for Labryo LIMS. Never carries lab identity, logos/images, URLs, HTML/CSS code, or patient data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["packType", "schemaVersion", "meta", "appearance"],
+  "properties": {
+    "packType": {
+      "const": "labryo.appearance.v1"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["packId", "nameAr", "version"],
+      "properties": {
+        "packId": {
+          "type": "string",
+          "pattern": "^custom-theme-[a-z0-9][a-z0-9-]{1,46}$"
+        },
+        "nameAr": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "nameEn": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999
+        }
+      }
+    },
+    "appearance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "headerStyle": {
+          "type": "string",
+          "enum": [
+            "sana_editorial_sweep",
+            "swiss_vertical_spine",
+            "royal_guilloche_crest",
+            "bio_hex_molecular",
+            "organic_liquid_wave",
+            "diplomatic_bilingual",
+            "cardio_ecg_horizon",
+            "architect_diagonal_fold",
+            "mayo_hospital_journal",
+            "floating_glass_canopy",
+            "corner_arc_minimal",
+            "monochrome_print_master",
+            "default",
+            "dual_wing",
+            "gradient_banner",
+            "minimal_pure",
+            "regal_box",
+            "compact_strip",
+            "gold_frame",
+            "smart_digital",
+            "accredited_badge",
+            "bauhaus_grid",
+            "aurora_wave",
+            "executive_dark",
+            "vertical_accent",
+            "glass_capsule"
+          ]
+        },
+        "headerPaddingY": { "type": "number", "minimum": 0, "maximum": 36 },
+        "paperSize": { "type": "string", "enum": ["A4", "A5"] },
+        "topMarginMm": { "type": "number", "minimum": 4, "maximum": 35 },
+        "bottomMarginMm": { "type": "number", "minimum": 4, "maximum": 35 },
+        "leftMarginMm": { "type": "number", "minimum": 3, "maximum": 25 },
+        "rightMarginMm": { "type": "number", "minimum": 3, "maximum": 25 },
+
+        "primaryColor": { "$ref": "#/$defs/hexColor" },
+        "secondaryColor": { "$ref": "#/$defs/hexColor" },
+        "formBgColor": { "$ref": "#/$defs/hexColor" },
+        "headerBgColor": { "$ref": "#/$defs/hexColor" },
+        "headerTextColor": { "$ref": "#/$defs/hexColor" },
+        "textColor": { "$ref": "#/$defs/hexColor" },
+        "borderColor": { "$ref": "#/$defs/hexColor" },
+        "labNameColor": { "$ref": "#/$defs/hexColor" },
+        "labNameFontSize": { "type": "number", "minimum": 16, "maximum": 32 },
+        "labNameAlignment": { "type": "string", "enum": ["RIGHT", "CENTER", "LEFT"] },
+        "labNameStyle": { "type": "string", "enum": ["DEFAULT", "BOLD", "MODERN_BADGE", "ELEGANT_BORDER"] },
+
+        "fontFamily": { "$ref": "#/$defs/builtInFont" },
+        "headerFontFamily": {
+          "type": "string",
+          "enum": [
+            "SAME",
+            "Alexandria",
+            "Cairo",
+            "Tajawal",
+            "Almarai",
+            "IBM Plex Sans Arabic",
+            "Noto Kufi Arabic",
+            "Readex Pro",
+            "Changa",
+            "Rubik",
+            "Amiri",
+            "Inter",
+            "Segoe UI",
+            "Arial"
+          ]
+        },
+        "fontSize": { "type": "string", "enum": ["SMALL", "MEDIUM", "LARGE"] },
+        "reportTitleFontSize": { "type": "number", "minimum": 12, "maximum": 28 },
+        "testNameFontSize": { "type": "number", "minimum": 9, "maximum": 20 },
+        "resultValueFontSize": { "type": "number", "minimum": 9, "maximum": 20 },
+        "unitFontSize": { "type": "number", "minimum": 8.5, "maximum": 18 },
+        "refRangeFontSize": { "type": "number", "minimum": 8.5, "maximum": 18 },
+        "specialFormFontSize": { "type": "number", "minimum": 10, "maximum": 20 },
+        "specialFormLineSpacingPct": { "type": "integer", "minimum": 80, "maximum": 150 },
+        "patientNameFontSize": { "type": "number", "minimum": 10, "maximum": 22 },
+        "patientInfoFontSize": { "type": "number", "minimum": 8.5, "maximum": 18 },
+        "testNameFontWeight": { "type": "string", "enum": ["normal", "bold"] },
+        "resultValueFontWeight": { "type": "string", "enum": ["normal", "bold"] },
+        "unitFontWeight": { "type": "string", "enum": ["normal", "bold"] },
+        "refRangeFontWeight": { "type": "string", "enum": ["normal", "bold"] },
+        "printColorMode": { "type": "string", "enum": ["COLOR", "BW_ARROWS"] },
+
+        "headerMotif": { "type": "string", "enum": ["dna", "hex", "ecg", "rings", "dots", "none"] },
+        "motifOpacity": { "type": "number", "minimum": 0, "maximum": 60 },
+        "showEdgeArt": { "type": "boolean" },
+        "labEmblem": { "type": "string", "enum": ["microscope", "tubes", "dna", "badge", "blood", "none"] },
+        "emblemPlacement": { "type": "string", "enum": ["header_corner", "with_logo", "watermark", "both"] },
+        "emblemColorMode": { "type": "string", "enum": ["auto", "brand", "gold", "white", "mono"] },
+        "logoFrame": { "type": "string", "enum": ["auto", "none", "white_badge", "frosted", "circle", "shield"] },
+        "logoAlign": { "type": ["string", "null"], "enum": ["left", "center", "right", null] },
+        "logoWidthMm": { "type": ["number", "null"], "minimum": 8, "maximum": 45 },
+
+        "sideOrnamentStyle": {
+          "type": "string",
+          "enum": ["none", "classic_vine", "geometric_strip", "double_rule", "clinical_dots"]
+        },
+        "sideOrnamentColor": { "$ref": "#/$defs/hexColor" },
+        "sideOrnamentWidthPx": { "type": "integer", "minimum": 10, "maximum": 28 },
+
+        "showLabName": { "type": "boolean" },
+        "showLabNameEn": { "type": "boolean" },
+        "showLabSubtitle": { "type": "boolean" },
+        "showTagline": { "type": "boolean" },
+        "showLabLicense": { "type": "boolean" },
+        "showContactInfo": { "type": "boolean" },
+        "showDoctorInfo": { "type": "boolean" },
+        "showPatientBox": { "type": "boolean" },
+        "showReportBorder": { "type": "boolean" },
+        "showFooter": { "type": "boolean" },
+        "showFooterSignature": { "type": "boolean" },
+
+        "contactPlacement": { "type": "string", "enum": ["header", "footer", "both", "none"] },
+        "footerContactStyle": { "type": "string", "enum": ["editorial_sweep", "ribbon", "framed", "minimal"] },
+        "contactFontSize": { "type": "number", "minimum": 9, "maximum": 16 },
+        "showAddress": { "type": "boolean" },
+        "showPhone": { "type": "boolean" },
+        "showWhatsapp": { "type": "boolean" },
+        "showWorkingHours": { "type": "boolean" },
+
+        "ownerPlacement": { "type": "string", "enum": ["header", "footer", "both", "none"] },
+        "ownerAlign": { "type": "string", "enum": ["right", "center", "left"] },
+        "ownerCardStyle": { "type": "string", "enum": ["editorial_clean", "signature_card", "double_frame", "classic_clean"] },
+        "showSignLine": { "type": "boolean" },
+        "showStamp": { "type": "boolean" },
+
+        "patientLayout": { "type": "string", "enum": ["grid", "cards", "compact", "classic_box", "editorial_ribbon"] },
+        "tableStyle": { "type": "string", "enum": ["zebra", "grid", "clean_lines", "compact"] },
+        "tableHeadStyle": { "type": "string", "enum": ["editorial_tint", "gradient", "journal_rules", "solid_dark"] },
+        "groupByCategory": { "type": "boolean" },
+        "groupingStyle": { "type": "string", "enum": ["category", "specialty"] },
+        "tableRowBorders": { "type": "boolean" },
+        "tableZebraStriping": { "type": "boolean" },
+        "tableFullGrid": { "type": "boolean" },
+        "tableRowSpacing": { "type": "string", "enum": ["COMPACT", "COMFORTABLE", "RELAXED"] },
+        "showRangeBar": { "type": "boolean" },
+        "printRangeScope": { "type": "string", "enum": ["ALL", "APPLICABLE_ONLY"] },
+
+        "supervisorsLayout": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["default", "side_by_side", "split_edges", "two_columns", "stacked"]
+            },
+            "placement": {
+              "type": "string",
+              "enum": ["inherit", "header", "footer", "both", "none"]
+            },
+            "primaryNameFontSizePx": { "type": "number", "minimum": 9, "maximum": 22 },
+            "secondaryNameFontSizePx": { "type": "number", "minimum": 9, "maximum": 22 },
+            "titleFontSizePx": { "type": "number", "minimum": 8, "maximum": 16 },
+            "distribution": {
+              "type": "string",
+              "enum": ["space_between", "even_columns", "center_pair", "compact"]
+            },
+            "gapPx": { "type": "integer", "minimum": 6, "maximum": 48 },
+            "showDivider": { "type": "boolean" },
+            "alignment": { "type": "string", "enum": ["center", "right", "left"] }
+          }
+        },
+
+        "a5Overrides": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "topMarginMm": { "type": "number", "minimum": 4, "maximum": 25 },
+            "bottomMarginMm": { "type": "number", "minimum": 4, "maximum": 25 },
+            "leftMarginMm": { "type": "number", "minimum": 3, "maximum": 20 },
+            "rightMarginMm": { "type": "number", "minimum": 3, "maximum": 20 },
+            "headerPaddingY": { "type": "number", "minimum": 0, "maximum": 24 },
+            "labNameFontSize": { "type": "number", "minimum": 14, "maximum": 26 },
+            "primaryNameFontSizePx": { "type": "number", "minimum": 8.5, "maximum": 18 },
+            "secondaryNameFontSizePx": { "type": "number", "minimum": 8.5, "maximum": 18 },
+            "sideOrnamentWidthPx": { "type": "integer", "minimum": 8, "maximum": 20 }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"
+    },
+    "builtInFont": {
+      "type": "string",
+      "enum": [
+        "Alexandria",
+        "Cairo",
+        "Tajawal",
+        "Almarai",
+        "IBM Plex Sans Arabic",
+        "Noto Kufi Arabic",
+        "Readex Pro",
+        "Changa",
+        "Rubik",
+        "Amiri",
+        "Inter",
+        "Segoe UI",
+        "Arial"
+      ]
+    }
+  }
+}

@@ -417,6 +417,115 @@ async function run() {
         fs.rmSync(sandbox, { recursive: true, force: true });
       }
     }
+
+    // 10. Verified loopback recovery in /api/network/pair when a stale/revoked labryo_device_token exists
+    //     (never traps the main PC on /connect, while staying strictly fail-closed against LAN/spoofed peers)
+    {
+      const prevProxyActive = process.env.LABRYO_TRUSTED_PROXY_ACTIVE;
+      const prevPeerKey = process.env.LABRYO_PEER_HMAC_KEY;
+      const testHmacKey = crypto.randomBytes(32).toString('hex');
+      process.env.LABRYO_TRUSTED_PROXY_ACTIVE = '1';
+      process.env.LABRYO_PEER_HMAC_KEY = testHmacKey;
+
+      try {
+        const { NextRequest } = await import('next/server');
+        const { signTrustedPeerHeadersSync } = await import('../../apps/web/src/lib/trustedPeerIpNode');
+        const pairRoute = await import('../../apps/web/src/app/api/network/pair/route');
+
+        const staleToken = `lab_${'a'.repeat(48)}`;
+        const loopbackHeaders = signTrustedPeerHeadersSync('127.0.0.1', testHmacKey)!;
+        const lanHeaders = signTrustedPeerHeadersSync('192.168.1.77', testHmacKey)!;
+
+        // (a) Verified loopback host with stale token in body + HttpOnly cookie -> recovers as loopback & clears cookie
+        const loopbackStaleRes = await pairRoute.POST(
+          new NextRequest('http://127.0.0.1:8080/api/network/pair', {
+            method: 'POST',
+            headers: {
+              host: '127.0.0.1:8080',
+              'content-type': 'application/json',
+              cookie: `labryo_device_token=${staleToken}`,
+              ...loopbackHeaders,
+            },
+            body: JSON.stringify({ action: 'verify', token: staleToken }),
+          })
+        );
+        assert.strictEqual(loopbackStaleRes.status, 200);
+        const loopbackStaleBody = await loopbackStaleRes.json();
+        assert.strictEqual(loopbackStaleBody.valid, true, 'Verified loopback host with stale token must still authorize');
+        assert.strictEqual(loopbackStaleBody.isLoopback, true, 'Verified loopback host must return isLoopback=true');
+        const clearedCookie = (loopbackStaleRes.headers.get('set-cookie') || '').toLowerCase();
+        assert.ok(
+          clearedCookie.includes('labryo_device_token=;') || clearedCookie.includes('max-age=0') || clearedCookie.includes('expires=thu, 01 jan 1970'),
+          'Verified loopback recovery must delete stale labryo_device_token cookie'
+        );
+
+        // (b) LAN peer spoofing Host=127.0.0.1 with stale token -> MUST fail closed
+        const spoofedLanRes = await pairRoute.POST(
+          new NextRequest('http://127.0.0.1:8080/api/network/pair', {
+            method: 'POST',
+            headers: {
+              host: '127.0.0.1:8080',
+              'content-type': 'application/json',
+              cookie: `labryo_device_token=${staleToken}`,
+              ...lanHeaders,
+            },
+            body: JSON.stringify({ action: 'verify', token: staleToken }),
+          })
+        );
+        const spoofedLanBody = await spoofedLanRes.json();
+        assert.strictEqual(spoofedLanBody.valid, false, 'LAN peer spoofing Host=127.0.0.1 must NOT bypass token check');
+        assert.notStrictEqual(spoofedLanBody.isLoopback, true, 'Spoofed LAN peer must never get isLoopback=true');
+
+        // (c) Unsigned spoofed loopback with X-Forwarded-For -> MUST fail closed
+        const unsignedSpoofRes = await pairRoute.POST(
+          new NextRequest('http://127.0.0.1:8080/api/network/pair', {
+            method: 'POST',
+            headers: {
+              host: '127.0.0.1:8080',
+              'content-type': 'application/json',
+              'x-forwarded-for': '127.0.0.1',
+            },
+            body: JSON.stringify({ action: 'verify', token: staleToken }),
+          })
+        );
+        const unsignedSpoofBody = await unsignedSpoofRes.json();
+        assert.strictEqual(unsignedSpoofBody.valid, false, 'Unsigned spoofed loopback must NOT bypass token check');
+        assert.notStrictEqual(unsignedSpoofBody.isLoopback, true);
+
+        // (d) Genuine LAN peer with stale cookie -> returns valid=false & deletes stale cookie
+        const lanStaleRes = await pairRoute.POST(
+          new NextRequest('http://192.168.1.10:8080/api/network/pair', {
+            method: 'POST',
+            headers: {
+              host: '192.168.1.10:8080',
+              'content-type': 'application/json',
+              cookie: `labryo_device_token=${staleToken}`,
+              ...lanHeaders,
+            },
+            body: JSON.stringify({ action: 'verify' }),
+          })
+        );
+        const lanStaleBody = await lanStaleRes.json();
+        assert.strictEqual(lanStaleBody.valid, false, 'LAN peer with stale cookie must remain unauthorized');
+        const lanClearedCookie = (lanStaleRes.headers.get('set-cookie') || '').toLowerCase();
+        assert.ok(
+          lanClearedCookie.includes('labryo_device_token=;') || lanClearedCookie.includes('max-age=0') || lanClearedCookie.includes('expires=thu, 01 jan 1970'),
+          'Invalid LAN cookie should be cleared on verify failure'
+        );
+
+        // (e) /connect clears stale localStorage token & pending request keys on verified loopback
+        assert.ok(
+          connectSrc.includes("localStorage.removeItem('labryo_device_token')") &&
+            connectSrc.includes("localStorage.removeItem('labryo_pending_request_id')"),
+          '/connect must clean stale localStorage pairing keys when loopback is verified'
+        );
+      } finally {
+        if (prevProxyActive === undefined) delete process.env.LABRYO_TRUSTED_PROXY_ACTIVE;
+        else process.env.LABRYO_TRUSTED_PROXY_ACTIVE = prevProxyActive;
+        if (prevPeerKey === undefined) delete process.env.LABRYO_PEER_HMAC_KEY;
+        else process.env.LABRYO_PEER_HMAC_KEY = prevPeerKey;
+      }
+    }
   } finally {
     if (prevDataDir === undefined) delete process.env.LABRYO_DATA_DIR;
     else process.env.LABRYO_DATA_DIR = prevDataDir;

@@ -5,6 +5,9 @@ import React, { useEffect, useState, useMemo, Suspense, useCallback, useRef } fr
 import nextDynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { apiRequest, getCurrentUser } from '../../lib/api';
+import {
+  confirmResultClear, reconcileResults, resultTag, resultWriteOptions, staleResultMessage,
+} from '../../lib/resultSafety';
 import { handleArabicAutoKeyDown } from '../../lib/arabicInputMapper';
 import { useToast } from '../../components/Toast';
 import { useLab } from '../../components/LabContext';
@@ -38,8 +41,17 @@ import {
   ChevronLeft,
   ChevronRight,
   Calculator,
+  Stethoscope,
 } from 'lucide-react';
 import { toEnglishDigits, formatEnglishDate, formatClinicalAge, formatTestDisplayName } from '../../lib/formatters';
+import {
+  buildDoctorResultWhatsAppMessage,
+  formatReferringDoctorLabel,
+  getMissingTests,
+  isPlaceholderMissing,
+  isValidWhatsAppPhone,
+  normalizeIraqiPhone,
+} from '../../lib/orderHelpers';
 import {
   peekLastSavedSampleId,
   consumeLastSavedSampleId,
@@ -122,6 +134,18 @@ const MicrobiologyModal = nextDynamic(() => import('../../components/workstation
 const BhcgFormModal = nextDynamic(() => import('../../components/workstations/BhcgFormModal'), { ssr: false });
 const AmhFormModal = nextDynamic(() => import('../../components/workstations/AmhFormModal'), { ssr: false });
 const ClinicalFormWorkstationModal = nextDynamic(() => import('../../components/workstations/ClinicalFormWorkstationModal'), { ssr: false });
+const CustomSimpleFormEntryModal = nextDynamic(
+  () => import('../../features/custom-simple-forms').then((m) => m.CustomSimpleFormEntryModal),
+  { ssr: false }
+);
+import {
+  hasAbnormalCustomSimpleFormResult,
+  hasEffectiveCustomSimpleFormResult,
+  parseCustomSimpleFormResult,
+  resolveCustomSimpleFormForTest,
+  summarizeCustomSimpleFormResult,
+  type StoredCustomSimpleFormRecord,
+} from '../../lib/customSimpleForms';
 
 type PatientSpecialModalType = 'GUE' | 'GSE' | 'CBC' | 'SFA' | 'MICROBIOLOGY' | 'BHCG' | 'AMH' | SpecializedClinicalFormType;
 
@@ -215,6 +239,13 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     return initialSnap?.samples?.[0]?.id ?? initialSnap?.selectedSampleId ?? null;
   });
   const [editedResults, setEditedResults] = useState<Record<string, string>>({});
+  const resultBase = useRef<FlattenedVisit | null>(null);
+  const dirtyResults = useRef(new Set<string>());
+  const dirtyContext = useRef(false);
+  const editSequence = useRef(0);
+  const [conflicts, setConflicts] = useState<string[]>([]);
+  const [reviewTick, setReviewTick] = useState(0);
+  const amendmentBase = useRef<any>(null);
   const [sampleClinicalContext, setSampleClinicalContext] = useState<SampleClinicalContext | null>(null);
   const [manualFlagOverrides, setManualFlagOverrides] = useState<Record<string, ManualFlagOverride>>({});
   const [derivedOverrides, setDerivedOverrides] = useState<Record<string, boolean>>({});
@@ -224,6 +255,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   const [savingResults, setSavingResults] = useState(false);
   const [selectedPrintTestsBySample, setSelectedPrintTestsBySample] = useState<Record<string, Record<string, boolean>>>({});
   const [waFormat, setWaFormat] = useState<'image' | 'pdf'>('image');
+  const [sendingDoctorWa, setSendingDoctorWa] = useState(false);
+  const sendingDoctorWaRef = useRef(false);
   const [barcodeModalSampleId, setBarcodeModalSampleId] = useState<string | null>(null);
   const [printingPosReceiptId, setPrintingPosReceiptId] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -273,6 +306,12 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     testId: string;
     testCode?: string;
     testName?: string;
+  } | null>(null);
+
+  const [customSimpleModal, setCustomSimpleModal] = useState<{
+    testId: string;
+    testName: string;
+    formRecord: StoredCustomSimpleFormRecord | null;
   } | null>(null);
 
   // Patient Past Visits History Modal
@@ -336,7 +375,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       else if (activeFilter === 'DEBT') params.set('unpaidOnly', 'true');
       if (debouncedQuery) params.set('query', debouncedQuery);
 
-      const data = await apiRequest(`/samples?${params.toString()}`);
+      const data = await apiRequest(`/samples?${params.toString()}`, 'GET', undefined, { forceRevalidate: true, signal: new AbortController().signal });
       if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       if (data === null || data === undefined || (!Array.isArray(data) && !Array.isArray(data?.samples))) {
         throw new Error('استجابة غير صالحة من الخادم أثناء تحميل سجل المرضى');
@@ -399,6 +438,20 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           }
         : null;
 
+      // A background refresh can remove a completed sample from the pending filter.
+      // Keep the current draft open until the user saves or switches visits.
+      const editing = dirtyResults.current.size > 0 || dirtyContext.current;
+      const draft = resultBase.current;
+      if (isSilent && editing && draft) {
+        targetSelectId = draft.sampleId;
+        if (!list.some(s => s.id === draft.sampleId)) {
+          const current = await apiRequest(`/samples/${encodeURIComponent(draft.sampleId)}`, 'GET', undefined,
+            { forceRevalidate: true });
+          if (!isMountedRef.current || seq !== loadSeqRef.current || resultBase.current !== draft) return;
+          if (current?.id !== draft.sampleId) return;
+          list = [current, ...list];
+        }
+      }
       setSamples(list);
       setTotalSamples(nextTotal);
       setTotalPages(nextTotalPages);
@@ -416,7 +469,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           prevSelectedId: prev,
           explicitTargetId: targetSelectId,
           isInitialMountLoad: wasInitialMount,
-          hasUserExplicitSelection: userExplicitSelectionRef.current,
+          hasUserExplicitSelection: userExplicitSelectionRef.current || editing,
           page,
           hasSearchQuery: Boolean(debouncedQuery),
           previousSnapshotTopId: prevSnapTopId,
@@ -591,15 +644,31 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     return visits[0] || null;
   }, [visits, activePatientVisits, selectedSampleId]);
 
+  // Historical visits may be summaries without a revision. Load a full, versioned
+  // record before editing, without adding visits to the current filtered list.
+  useEffect(() => {
+    if (!activeVisit || activeVisit.rawSample.updatedAt !== undefined) return;
+    const controller = new AbortController();
+    const id = activeVisit.sampleId;
+    apiRequest(`/samples/${encodeURIComponent(id)}`, 'GET', undefined, { forceRevalidate: true, signal: controller.signal })
+      .then(sample => {
+        if (controller.signal.aborted || !sample || sample.updatedAt === undefined || sample.id !== id) return;
+        const visit = mapSampleToVisit(sample);
+        setActivePatientVisits(prev => prev?.map(v => v.sampleId === id ? visit : v) ?? null);
+      })
+      .catch(() => { if (!controller.signal.aborted) toast.error('تعذر تحديث بيانات الزيارة السابقة'); });
+    return () => controller.abort();
+  }, [activeVisit?.sampleId, activeVisit?.rawSample.updatedAt, historyTick, mapSampleToVisit, toast]);
+
   const activePatientId = activeVisit?.patient?.id || activeVisit?.rawSample?.patientId || null;
   const activePatientKnownVisitCount = Number(
     activeVisit?.patient?.visitCount ?? activeVisit?.rawSample?.patientVisitCount ?? 0
   );
 
-  const lockReportsAfterPrint = labProfile?.lockReportsAfterPrint === true;
   const isActiveVisitLocked = Boolean(
-    lockReportsAfterPrint &&
-      activeVisit &&
+    activeVisit &&
+      (Boolean(labProfile?.lockReportsAfterPrint) ||
+        Boolean(activeVisit.tests?.some((t: any) => t.isAutoImported))) &&
       (Number(activeVisit.rawSample?.printCount || 0) > 0 ||
         activeVisit.rawSample?.printedAt ||
         activeVisit.rawSample?.verifiedAt ||
@@ -703,7 +772,12 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       const isCurrentActive = activeVisit && (visitTarget?.sampleId || visitTarget?.id) === activeVisit.sampleId;
       const raw =
         isCurrentActive && editedResults[key] !== undefined ? editedResults[key] : st.resultValue;
-      return raw != null ? String(raw).trim() : '';
+      const trimmed = raw != null ? String(raw).trim() : '';
+      if (!trimmed) return '';
+      if (parseCustomSimpleFormResult(trimmed) && !hasEffectiveCustomSimpleFormResult(trimmed)) {
+        return '';
+      }
+      return trimmed;
     },
     [activeVisit, editedResults]
   );
@@ -983,17 +1057,38 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   );
 
   useEffect(() => {
+    const previous = resultBase.current;
+    const sameVisit = previous && previous.sampleId === activeVisit?.sampleId;
+    if (!sameVisit) {
+      dirtyResults.current.clear();
+      dirtyContext.current = false;
+      setConflicts([]);
+      setOpenPatientsFormulaCalcKey(null);
+      setPatientsFormulaInputs({});
+      setAmendModalOpen(false);
+      setSpecialModal(null);
+      setCustomSimpleModal(null);
+    }
     if (!activeVisit) {
+      resultBase.current = null;
       setEditedResults({});
       setSampleClinicalContext(null);
       setManualFlagOverrides({});
       setDerivedOverrides({});
       setDerivedCalcMeta({});
-      setOpenPatientsFormulaCalcKey(null);
-      setPatientsFormulaInputs({});
       return;
     }
-    const loadedClinicalCtx = parseSampleClinicalContext(
+    const dirty = dirtyResults.current;
+    if (sameVisit) {
+      const merged = reconcileResults(previous.tests, activeVisit.tests, row => dirty.has(row.testId || row.id));
+      if (dirtyContext.current && previous.rawSample.clinicalContextJson !== activeVisit.rawSample.clinicalContextJson) {
+        merged.conflicts.push('السياق السريري');
+      }
+      setConflicts(merged.conflicts);
+      if (merged.conflicts.length) return;
+    }
+    resultBase.current = activeVisit;
+    const loadedClinicalCtx = dirtyContext.current ? sampleClinicalContext : parseSampleClinicalContext(
       activeVisit.rawSample?.clinicalContextJson ?? activeVisit.rawSample?.clinicalContext
     );
     setSampleClinicalContext(loadedClinicalCtx);
@@ -1002,27 +1097,45 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     const overrides: Record<string, boolean> = {};
     activeVisit.tests.forEach((st: any) => {
       const key = st.testId || st.id;
-      map[key] = st.resultValue ?? '';
-      flagMap[key] = parseManualFlagOverride(st.technicianNotes);
-      overrides[key] = Boolean(st.isDirectOverride);
+      map[key] = dirty.has(key) ? editedResults[key] : st.resultValue ?? '';
+      flagMap[key] = dirty.has(key) ? manualFlagOverrides[key] : parseManualFlagOverride(st.technicianNotes);
+      overrides[key] = dirty.has(key) ? derivedOverrides[key] : Boolean(st.isDirectOverride);
     });
     setManualFlagOverrides(flagMap);
     setDerivedOverrides(overrides);
-    setOpenPatientsFormulaCalcKey(null);
-    setPatientsFormulaInputs({});
     const { nextResults, metaRecord } = applyVisitDerivedAutoCalc(
       activeVisit.tests,
       map,
       overrides,
-      {},
+      sameVisit ? patientsFormulaInputs : {},
       activeVisit.patient,
       loadedClinicalCtx
     );
     setDerivedCalcMeta(metaRecord);
     setEditedResults(nextResults);
-  }, [activeVisit?.sampleId, applyVisitDerivedAutoCalc]);
+  }, [activeVisit, applyVisitDerivedAutoCalc, reviewTick]);
+
+  const writeOptions = () => {
+    if (!activeVisit || activeVisit.rawSample.updatedAt === undefined ||
+        conflicts.length || resultBase.current !== activeVisit) throw new Error(staleResultMessage);
+    return resultWriteOptions(activeVisit.rawSample);
+  };
+
+  const acceptSavedResults = (saved: any, seqAtSubmit?: number) => {
+    if (!saved?.id || resultBase.current?.sampleId !== saved.id) return;
+    if (seqAtSubmit === undefined || seqAtSubmit === editSequence.current) {
+      dirtyResults.current.clear();
+      dirtyContext.current = false;
+    }
+    const visit = mapSampleToVisit(saved);
+    resultBase.current = visit;
+    setSamples(list => list.map(s => s.id === saved.id ? saved : s));
+    setActivePatientVisits(list => list?.map(v => v.sampleId === saved.id ? visit : v) ?? null);
+  };
 
   const handleSampleClinicalContextChange = (nextCtx: SampleClinicalContext | null) => {
+    editSequence.current++;
+    dirtyContext.current = true;
     const cleaned = parseSampleClinicalContext(nextCtx);
     setSampleClinicalContext(cleaned);
     if (activeVisit) {
@@ -1040,6 +1153,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   };
 
   const handleCyclePatientFlagOverride = (testKey: string) => {
+    editSequence.current++;
+    dirtyResults.current.add(testKey);
     setManualFlagOverrides((prev) => {
       const curr = prev[testKey] || 'AUTO';
       const next: ManualFlagOverride =
@@ -1049,6 +1164,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   };
 
   const handleResultChange = (testKey: string, val: string, manualOverride?: boolean) => {
+    editSequence.current++;
+    dirtyResults.current.add(testKey);
     const cleanVal = toEnglishDigits(val);
     const visitTests = activeVisit?.tests || [];
     const targetTest = visitTests.find((st: any) => (st.testId || st.id) === testKey);
@@ -1076,6 +1193,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   };
 
   const handlePatientsFormulaExtraChange = (testKey: string, fieldKey: string, fieldVal: string) => {
+    editSequence.current++;
+    dirtyResults.current.add(testKey);
     const visitTests = activeVisit?.tests || [];
     const nextExtra: Record<string, Record<string, string>> = {
       ...patientsFormulaInputs,
@@ -1121,14 +1240,17 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         manualOverride,
         technicianNotes: nextTechnicianNotes,
       });
+      const customSimpleAbn = hasAbnormalCustomSimpleFormResult(val);
       const isAbnormal =
         manualOverride === 'ABNORMAL'
           ? Boolean(String(val || '').trim())
           : manualOverride === 'NORMAL'
             ? false
-            : qualEval
-              ? qualEval.isAbnormal
-              : classifyResultRange(val, testObj, pCtx).isAbnormal;
+            : customSimpleAbn
+              ? true
+              : qualEval
+                ? qualEval.isAbnormal
+                : classifyResultRange(val, testObj, pCtx).isAbnormal;
       const calcMeta = derivedCalcMeta[key];
       const hasFormula = hasAnyFormulaSupport(st) || Boolean(st.isCalculated || st.test?.isCalculated);
       return {
@@ -1212,6 +1334,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       return;
     }
     const { resultsPayload, allCompleted } = buildCurrentResultsPayload();
+    amendmentBase.current = activeVisit.rawSample;
     setPendingAmendPayload(resultsPayload);
     setPendingAmendStatus(allCompleted ? 'COMPLETED' : 'IN_PROGRESS');
     setAmendReason('');
@@ -1227,22 +1350,28 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       return;
     }
     setAmendingReport(true);
+    const seqAtSubmit = editSequence.current;
     try {
       const payloadToUse = pendingAmendPayload || buildCurrentResultsPayload().resultsPayload;
+      if (amendmentBase.current?.id !== activeVisit.sampleId ||
+          resultTag(amendmentBase.current) !== resultTag(activeVisit.rawSample)) throw new Error(staleResultMessage);
+      if (!confirmResultClear(activeVisit.tests, payloadToUse)) return;
       const amendedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/amend`, 'POST', {
         reason: trimmedReason,
         results: payloadToUse,
         clinicalContextJson: serializeSampleClinicalContext(sampleClinicalContext),
         status: pendingAmendStatus,
-      });
+      }, writeOptions());
+      acceptSavedResults(amendedRes, seqAtSubmit);
       setAmendModalOpen(false);
       setAmendReason('');
       setPendingAmendPayload(null);
       setPendingAmendStatus(undefined);
       const rev = Number(amendedRes?.reportVersion || Number(activeVisit.rawSample?.reportVersion || 1) + 1);
       toast.success(`تم حفظ التعديل الرسمي بنجاح وتحديث رقم النسخة إلى (Rev #${rev})`, 'تعديل رسمي معتمد');
-      await loadData();
+      await loadData(true);
     } catch (err: any) {
+      if (err?.status === 412) void loadData(true);
       toast.error(err?.message || 'تعذر حفظ التعديل الرسمي للتقرير');
     } finally {
       setAmendingReport(false);
@@ -1252,14 +1381,17 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
   const handleSaveResults = async () => {
     if (!activeVisit) return;
     setSavingResults(true);
+    const seqAtSubmit = editSequence.current;
     const { resultsPayload, allCompleted } = buildCurrentResultsPayload();
     try {
+      if (!isActiveVisitLocked && !confirmResultClear(activeVisit.tests, resultsPayload)) return;
       const savedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
         results: resultsPayload,
         clinicalContextJson: serializeSampleClinicalContext(sampleClinicalContext),
         status: allCompleted ? 'COMPLETED' : 'IN_PROGRESS',
         markReady: allCompleted,
-      });
+      }, writeOptions());
+      acceptSavedResults(savedRes, seqAtSubmit);
 
       if (allCompleted) {
         activeVisit.sampleStatus = 'COMPLETED';
@@ -1270,7 +1402,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       if (Array.isArray(savedRes?.reagentAlerts) && savedRes.reagentAlerts.length > 0) {
         showGentleReagentAlerts(savedRes.reagentAlerts, toast);
       }
-      await loadData();
+      await loadData(true);
       const patientPhone = (activeVisit.patient?.phone || '').trim();
 
       if (allCompleted && labProfile?.whatsappAutoSendEnabled && patientPhone) {
@@ -1290,7 +1422,8 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         });
       }
     } catch (err: any) {
-      if ((err?.status === 409 || err?.code === 'LOCKED_AFTER_PRINT') && canOverridePostPrintLock) {
+      if (err?.code === 'LOCKED_AFTER_PRINT' && canOverridePostPrintLock) {
+        amendmentBase.current = activeVisit.rawSample;
         setPendingAmendPayload(resultsPayload);
         setPendingAmendStatus(allCompleted ? 'COMPLETED' : 'IN_PROGRESS');
         setAmendReason('');
@@ -1298,6 +1431,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
         toast.info('التقرير مقفل بعد الطباعة — أدخل سبب التعديل الرسمي لحفظ التغييرات وتوثيقها.');
         return;
       }
+      if (err?.status === 412) void loadData(true);
       toast.error(err.message || 'حدث خطأ أثناء حفظ النتائج');
     } finally {
       setSavingResults(false);
@@ -1308,7 +1442,12 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     if (!activeVisit) return;
     const hasEditedChanges = activeVisit.tests.some((st: any) => {
       const key = st.testId || st.id;
-      return editedResults[key] !== undefined && String(editedResults[key] ?? '') !== String(st.resultValue ?? '');
+      const valChanged =
+        editedResults[key] !== undefined && String(editedResults[key] ?? '') !== String(st.resultValue ?? '');
+      const currentOverride = manualFlagOverrides[key] ?? parseManualFlagOverride(st.technicianNotes);
+      const nextNotes = encodeManualFlagOverride(currentOverride, st.technicianNotes);
+      const flagChanged = nextNotes !== (st.technicianNotes ?? null);
+      return valChanged || flagChanged;
     });
     const nextCtxJson = serializeSampleClinicalContext(sampleClinicalContext);
     const savedCtxJson = serializeSampleClinicalContext(
@@ -1319,29 +1458,24 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       activeVisit.tests.length > 0 &&
       activeVisit.tests.every((st: any) => getEffectiveValueForTest(activeVisit, st) !== '');
 
-    if (hasEditedChanges || hasContextChanges || (allHaveVal && !isCompletedStatus(activeVisit.sampleStatus))) {
+    if (conflicts.length || resultBase.current !== activeVisit) {
+      toast.error(staleResultMessage);
+      return false;
+    }
+    if (hasEditedChanges || hasContextChanges || (allHaveVal && !isActiveVisitLocked && !isCompletedStatus(activeVisit.sampleStatus))) {
+      const seqAtSubmit = editSequence.current;
+      const { resultsPayload } = buildCurrentResultsPayload();
+      if (!isActiveVisitLocked && !confirmResultClear(activeVisit.tests, resultsPayload)) {
+        return false;
+      }
       try {
         const syncedRes: any = await apiRequest(`/samples/${activeVisit.sampleId}/results`, 'PUT', {
-          results: activeVisit.tests.map((st: any) => {
-            const key = st.testId || st.id;
-            const calcMeta = derivedCalcMeta[key];
-            const hasFormula = hasAnyFormulaSupport(st) || Boolean(st.isCalculated || st.test?.isCalculated);
-            return {
-              testId: st.testId || st.test?.id || st.id,
-              resultValue: editedResults[key] !== undefined ? editedResults[key] : (st.resultValue || ''),
-              ...(hasFormula
-                ? {
-                    isCalculated: !Boolean(derivedOverrides[key]) && Boolean(calcMeta?.formattedValue || st.isCalculated || isFormulaCalculatedTest(st)),
-                    isDirectOverride: Boolean(derivedOverrides[key]),
-                    ...(calcMeta?.interpretation ? { interpretation: calcMeta.interpretation } : {}),
-                  }
-                : {}),
-            };
-          }),
+          results: resultsPayload,
           clinicalContextJson: nextCtxJson,
           status: allHaveVal ? 'COMPLETED' : 'IN_PROGRESS',
           markReady: allHaveVal,
-        });
+        }, writeOptions());
+        acceptSavedResults(syncedRes, seqAtSubmit);
         if (Array.isArray(syncedRes?.reagentAlerts) && syncedRes.reagentAlerts.length > 0) {
           showGentleReagentAlerts(syncedRes.reagentAlerts, toast);
         }
@@ -1368,8 +1502,13 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
             }
           });
         }
-      } catch {}
+      } catch (err: any) {
+        if (err?.status === 412) void loadData(true);
+        toast.error(err?.message || 'تعذر حفظ النتائج قبل إصدار التقرير');
+        return false;
+      }
     }
+    return true;
   };
 
   const handlePrintReport = async () => {
@@ -1383,7 +1522,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       toast.warning('لا يمكن طباعة التقرير: لا توجد نتائج مدخلة للفحوصات المؤشّرة. يرجى إدخال النتيجة أولاً.');
       return;
     }
-    await syncUnsavedActiveResults();
+    if (!(await syncUnsavedActiveResults())) return;
     if (selection.emptySelectedCount > 0) {
       toast.info(`تم استبعاد ${selection.emptySelectedCount} فحص بدون نتيجة تلقائياً من الطباعة.`);
     }
@@ -1403,7 +1542,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
     }
     setExportingPdf(true);
     try {
-      await syncUnsavedActiveResults();
+      if (!(await syncUnsavedActiveResults())) return;
       const visitTests = Array.isArray(activeVisit.tests) ? activeVisit.tests : [];
       const allPriorHidden =
         visitTests.length > 0 && visitTests.every((t: any) => (t as any).includePrevious === false);
@@ -1437,7 +1576,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       toast.warning('لا يمكن الإرسال عبر واتساب: لا توجد نتائج مدخلة للفحوصات المؤشّرة.');
       return;
     }
-    await syncUnsavedActiveResults({ skipAutoWhatsApp: true });
+    if (!(await syncUnsavedActiveResults({ skipAutoWhatsApp: true }))) return;
     try {
       const visitTests = Array.isArray(activeVisit.tests) ? activeVisit.tests : [];
       const allPriorHidden =
@@ -1463,6 +1602,197 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
       }
     } catch (err: any) {
       toast.error(err.message || 'تعذر مشاركة التقرير عبر واتساب');
+    }
+  };
+
+  const activeDoctorInfo = useMemo(() => {
+    if (!activeVisit) {
+      return { name: '', rawPhone: '', cleanPhone: '', hasDoctor: false, hasPhone: false };
+    }
+    const sampleDocId = activeVisit.rawSample?.doctorId ? String(activeVisit.rawSample.doctorId) : '';
+    const patientFallbackDoc =
+      !sampleDocId ||
+      ((activeVisit.patient as any)?.referringDoctor?.id &&
+        String((activeVisit.patient as any).referringDoctor.id) === sampleDocId)
+        ? (activeVisit.patient as any)?.referringDoctor || null
+        : null;
+    const rawDoc = activeVisit.rawSample?.doctor || patientFallbackDoc || null;
+    const name = String(
+      rawDoc?.name ||
+        activeVisit.rawSample?.referringDoctorName ||
+        (!sampleDocId ? activeVisit.patient?.referringDoctorName : '') ||
+        ''
+    ).trim();
+    const rawPhone = String(
+      activeVisit.rawSample?.doctor?.phone ||
+        patientFallbackDoc?.phone ||
+        ''
+    ).trim();
+    const cleanPhone = normalizeIraqiPhone(rawPhone);
+    return {
+      name,
+      rawPhone,
+      cleanPhone,
+      hasDoctor: Boolean(activeVisit.rawSample?.doctorId || (activeVisit.patient as any)?.referringDoctorId || name),
+      hasPhone: isValidWhatsAppPhone(rawPhone),
+    };
+  }, [activeVisit]);
+
+  const handleSendDoctorWhatsApp = async (overrideFormat?: 'image' | 'pdf') => {
+    if (!activeVisit || sendingDoctorWaRef.current) return;
+    const activeFormat = overrideFormat || waFormat;
+
+    if (!activeDoctorInfo.hasDoctor) {
+      toast.warning('لا يوجد طبيب محيل مرتبط بهذه العينة.');
+      return;
+    }
+    if (!activeDoctorInfo.hasPhone) {
+      toast.warning(
+        `لا يوجد رقم هاتف مسجل للطبيب (${formatReferringDoctorLabel(activeDoctorInfo.name)}) — يرجى إضافة رقمه من صفحة الأطباء.`
+      );
+      return;
+    }
+
+    const selection = resolvePrintableSelection(activeVisit, true);
+    if (selection.selectedCount === 0) {
+      toast.warning('يرجى تأشير فحص واحد على الأقل لإرساله للطبيب عبر واتساب.');
+      return;
+    }
+    if (selection.completedIds.length === 0) {
+      toast.warning('لا يمكن الإرسال للطبيب: لا توجد نتائج مدخلة للفحوصات المؤشّرة.');
+      return;
+    }
+
+    const visitTests = Array.isArray(activeVisit.tests) ? activeVisit.tests : [];
+    const effectiveResultMap: Record<string, { resultValue: string }> = {};
+    for (const st of visitTests as any[]) {
+      effectiveResultMap[st.id] = { resultValue: getEffectiveValueForTest(activeVisit, st) };
+    }
+    const missingTotalCount = getMissingTests(visitTests, effectiveResultMap).length;
+
+    // Option B: direct 1-click when all tests are complete; confirm ONLY if there are incomplete tests
+    if (selection.emptySelectedCount > 0 || missingTotalCount > 0) {
+      const okToSendPartial = await confirm({
+        title: 'توجد فحوصات غير مكتملة',
+        message: `لا يزال هناك (${Math.max(selection.emptySelectedCount, missingTotalCount)}) فحص بدون نتيجة. هل تريد إرسال الفحوصات المكتملة المؤشّرة فقط (${selection.completedIds.length}) إلى واتساب ${formatReferringDoctorLabel(activeDoctorInfo.name)} (${activeDoctorInfo.rawPhone || activeDoctorInfo.cleanPhone})؟`,
+        confirmText: 'نعم، إرسال المكتمل للطبيب',
+        cancelText: 'إلغاء',
+      });
+      if (!okToSendPartial) return;
+    }
+
+    sendingDoctorWaRef.current = true;
+    setSendingDoctorWa(true);
+    try {
+      if (!(await syncUnsavedActiveResults({ skipAutoWhatsApp: true }))) return;
+      const allPriorHidden =
+        visitTests.length > 0 && visitTests.every((t: any) => (t as any).includePrevious === false);
+      const completedIdSet = new Set(selection.completedIds.map((id: any) => String(id)));
+      const ageStr = formatClinicalAge(activeVisit.patient as any);
+      const genderStr =
+        activeVisit.patient?.gender === 'FEMALE' || activeVisit.patient?.gender === 'أنثى'
+          ? 'أنثى'
+          : activeVisit.patient?.gender === 'MALE' || activeVisit.patient?.gender === 'ذكر'
+            ? 'ذكر'
+            : '';
+      const patientMeta = [ageStr && ageStr !== '-' ? ageStr : '', genderStr].filter(Boolean).join(' • ');
+      const parsedCtx =
+        sampleClinicalContext ??
+        parseSampleClinicalContext(activeVisit.rawSample?.clinicalContextJson ?? null);
+      const waLines = visitTests
+        .filter((st: any) => completedIdSet.has(String(st.testId || st.test?.id || st.id)))
+        .map((st: any) => {
+          const rawVal = String(getEffectiveValueForTest(activeVisit, st) || '').trim();
+          const isStructured = rawVal.startsWith('{') || rawVal.startsWith('[') || rawVal.includes('\n');
+          const key = st.testId || st.id;
+          let resolvedFlag: string | undefined;
+          if (!isStructured && rawVal && !isPlaceholderMissing(rawVal)) {
+            const testObj = st.test || st;
+            const pCtx = {
+              gender: activeVisit.patient?.gender,
+              age: activeVisit.patient?.ageYears ?? activeVisit.patient?.age,
+              birthDate: activeVisit.patient?.birthDate || undefined,
+              clinicalContext: parsedCtx,
+            };
+            const manualOverride: ManualFlagOverride =
+              manualFlagOverrides[key] ?? parseManualFlagOverride(st.technicianNotes);
+            if (manualOverride === 'NORMAL') {
+              resolvedFlag = undefined;
+            } else {
+              const evaluated = classifyResultRange(rawVal, testObj, pCtx);
+              if (evaluated.flag === 'HIGH' || evaluated.flag === 'LOW') {
+                const parsedNum = parseClinicalNumericValue(rawVal);
+                if (
+                  evaluated.flag === 'LOW' &&
+                  parsedNum.isNumeric &&
+                  parsedNum.value !== null &&
+                  testObj?.panicLow != null &&
+                  parsedNum.value <= Number(testObj.panicLow)
+                ) {
+                  resolvedFlag = 'PANIC_LOW';
+                } else if (
+                  evaluated.flag === 'HIGH' &&
+                  parsedNum.isNumeric &&
+                  parsedNum.value !== null &&
+                  testObj?.panicHigh != null &&
+                  parsedNum.value >= Number(testObj.panicHigh)
+                ) {
+                  resolvedFlag = 'PANIC_HIGH';
+                } else {
+                  resolvedFlag = evaluated.flag;
+                }
+              } else if (manualOverride === 'ABNORMAL') {
+                resolvedFlag = 'HIGH';
+              }
+            }
+          }
+          return {
+            name: st.test?.name || st.name || st.test?.code || 'Test',
+            value: isStructured ? 'التفاصيل الكاملة مرفقة في التقرير المصوّر أدناه' : rawVal,
+            unit: isStructured ? '' : (st.test?.unit || st.unit || ''),
+            flag: resolvedFlag,
+          };
+        });
+      const currentLabName = labProfile?.labName || 'مختبر التحليلات الطبية';
+      const docLabel = formatReferringDoctorLabel(activeDoctorInfo.name);
+      const caption = buildDoctorResultWhatsAppMessage({
+        labName: currentLabName,
+        doctorName: activeDoctorInfo.name,
+        patientName: activeVisit.patient?.name || 'المريض',
+        patientMeta,
+        sampleNumber: activeVisit.sampleNumber,
+        lines: waLines,
+      });
+
+      toast.info(
+        activeFormat === 'pdf'
+          ? `جاري تجهيز ملف PDF وإرساله إلى واتساب ${docLabel}...`
+          : `جاري تجهيز التقرير وإرساله إلى واتساب ${docLabel}...`
+      );
+      const res = await shareReportToWhatsApp({
+        sampleId: activeVisit.sampleId,
+        phone: activeDoctorInfo.cleanPhone,
+        caption,
+        format: activeFormat,
+        testIds: selection.completedIds,
+        paperSize: labProfile?.paperSize || 'A4',
+        hidePrevious: allPriorHidden,
+        recipientRole: 'DOCTOR',
+        doctorName: activeDoctorInfo.name || undefined,
+        markDelivered: false,
+      });
+      if (res.ok && (res.deliveryState === 'queued' || res.deliveryState === 'opened_manual')) {
+        toast.warning(res.message, 'واتساب الطبيب');
+      } else if (res.ok) {
+        toast.success(res.message, 'واتساب الطبيب');
+      } else {
+        toast.error(res.message, 'واتساب الطبيب');
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'تعذر مشاركة التقرير مع الطبيب المحيل عبر واتساب');
+    } finally {
+      sendingDoctorWaRef.current = false;
+      setSendingDoctorWa(false);
     }
   };
 
@@ -1853,6 +2183,38 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
               }}
             >
               {waFormat === 'pdf' ? 'PDF' : 'صورة'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSendDoctorWhatsApp()}
+              disabled={!activeVisit || !activeDoctorInfo.hasPhone || sendingDoctorWa}
+              title={
+                !activeVisit
+                  ? 'اختر زيارة مريض أولاً'
+                  : !activeDoctorInfo.hasDoctor
+                    ? 'لا يوجد طبيب محيل مرتبط بهذه الزيارة'
+                    : !activeDoctorInfo.hasPhone
+                      ? `لا يوجد رقم هاتف مسجل للطبيب (${formatReferringDoctorLabel(activeDoctorInfo.name)})`
+                      : `إرسال التقرير يدوياً (${waFormat === 'pdf' ? 'PDF' : 'صورة'}) إلى واتساب ${formatReferringDoctorLabel(activeDoctorInfo.name)} (${activeDoctorInfo.rawPhone})`
+              }
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '7px 13px',
+                backgroundColor: activeVisit && activeDoctorInfo.hasPhone ? '#0284c7' : 'var(--bg-card)',
+                color: activeVisit && activeDoctorInfo.hasPhone ? '#ffffff' : 'var(--text-dim)',
+                border: activeVisit && activeDoctorInfo.hasPhone ? 'none' : '1px solid var(--border-color)',
+                borderRadius: '8px',
+                fontSize: '13px',
+                fontWeight: 800,
+                cursor: activeVisit && activeDoctorInfo.hasPhone && !sendingDoctorWa ? 'pointer' : 'not-allowed',
+                opacity: activeVisit && activeDoctorInfo.hasPhone ? 1 : 0.6,
+                boxShadow: activeVisit && activeDoctorInfo.hasPhone ? '0 2px 5px rgba(2, 132, 199, 0.25)' : 'none',
+              }}
+            >
+              {sendingDoctorWa ? <Loader2 size={15} className="animate-spin" /> : <Stethoscope size={15} />}
+              <span>{waFormat === 'pdf' ? 'إرسال للطبيب (PDF)' : 'إرسال للطبيب'}</span>
             </button>
           </div>
         </div>
@@ -2692,6 +3054,23 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                         </span>
                       );
                     })()}
+                    {conflicts.length > 0 && (
+                      <button type="button" role="alert" style={{ color: '#991b1b', background: '#fef2f2', padding: 8 }}
+                        onClick={async () => {
+                          const discard = await confirm({
+                            title: 'مراجعة تغييرات متعارضة',
+                            message: 'هل تريد تحميل النسخة المحفوظة والتخلي عن التعديلات المحلية لهذه الزيارة؟',
+                            confirmText: 'تحميل المحفوظ', cancelText: 'الاحتفاظ بمسودتي', variant: 'danger',
+                          });
+                          if (!discard) return;
+                          dirtyResults.current.clear();
+                          dirtyContext.current = false;
+                          setPatientsFormulaInputs({});
+                          setReviewTick(n => n + 1);
+                        }}>
+                        تعارض في {conflicts.join('، ')} • الحفظ متوقف • عرض المحفوظ
+                      </button>
+                    )}
                     {isActiveVisitLocked && (
                       <>
                         <span
@@ -2890,6 +3269,17 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
 
                           const val = editedResults[key] !== undefined ? editedResults[key] : (st.resultValue || '');
                           const specialType = isSpecialFormTest(code, name);
+                          const customSimpleRecord = !specialType
+                            ? resolveCustomSimpleFormForTest({ ...st, id: key, code, name, resultValue: val }, labProfile)
+                            : null;
+                          const isCustomSimpleForm = Boolean(
+                            !specialType && (customSimpleRecord || parseCustomSimpleFormResult(val))
+                          );
+                          const isCustomSimpleCompleted =
+                            isCustomSimpleForm && hasEffectiveCustomSimpleFormResult(val);
+                          const customSimpleSummary = isCustomSimpleCompleted
+                            ? summarizeCustomSimpleFormResult(val, customSimpleRecord?.activeDefinition)
+                            : '';
 
                           // Determine status badge via shared domain + qualitative classifiers
                           const testObj = st.test || { id: key, code, name, unit, refRangeText: st.test?.refRangeText || st.referenceRange || '-' };
@@ -2938,7 +3328,29 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                           let statusColor = '#64748b';
 
                           if (trimmedVal) {
-                            if (manualOverride === 'ABNORMAL') {
+                            if (isCustomSimpleForm) {
+                              if (!isCustomSimpleCompleted) {
+                                statusLabel = 'قيد الفحص';
+                                statusBg = '#f1f5f9';
+                                statusColor = '#64748b';
+                              } else if (manualOverride === 'ABNORMAL') {
+                                statusLabel = 'غير طبيعي (يدوي)';
+                                statusBg = '#fee2e2';
+                                statusColor = '#dc2626';
+                              } else if (manualOverride === 'NORMAL') {
+                                statusLabel = 'طبيعي (يدوي)';
+                                statusBg = '#dcfce7';
+                                statusColor = '#15803d';
+                              } else if (hasAbnormalCustomSimpleFormResult(val, customSimpleRecord?.activeDefinition)) {
+                                statusLabel = 'غير طبيعي (Abnormal)';
+                                statusBg = '#fee2e2';
+                                statusColor = '#dc2626';
+                              } else {
+                                statusLabel = 'Normal';
+                                statusBg = '#dcfce7';
+                                statusColor = '#15803d';
+                              }
+                            } else if (manualOverride === 'ABNORMAL') {
                               statusLabel = 'غير طبيعي (يدوي)';
                               statusBg = '#fee2e2';
                               statusColor = '#dc2626';
@@ -3089,7 +3501,7 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
 
                               <td style={{ padding: '8px', textAlign: 'center' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                                  {!specialType && qualOptions ? (
+                                  {!specialType && !isCustomSimpleForm && qualOptions ? (
                                     <QualitativeResultInput
                                       key={`${activeVisit.sampleId}-${key}`}
                                       value={val}
@@ -3143,7 +3555,41 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                                     return (
                                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                          {specialType && trimmedVal.startsWith('{') ? (
+                                          {isCustomSimpleForm ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setCustomSimpleModal({
+                                                  testId: key,
+                                                  testName: name,
+                                                  formRecord: customSimpleRecord,
+                                                })
+                                              }
+                                              title={customSimpleSummary || 'انقر لفتح وعرض تفاصيل الفورمة المخصصة'}
+                                              style={{
+                                                minWidth: '150px',
+                                                maxWidth: '220px',
+                                                height: '34px',
+                                                padding: '0 10px',
+                                                borderRadius: '7px',
+                                                border: isCustomSimpleCompleted
+                                                  ? '1px solid rgba(15, 118, 110, 0.4)'
+                                                  : '1px solid rgba(2, 132, 199, 0.4)',
+                                                backgroundColor: isCustomSimpleCompleted
+                                                  ? 'rgba(15, 118, 110, 0.1)'
+                                                  : 'rgba(2, 132, 199, 0.08)',
+                                                color: isCustomSimpleCompleted ? '#0f766e' : '#0284c7',
+                                                fontWeight: 800,
+                                                fontSize: '11.5px',
+                                                cursor: 'pointer',
+                                                whiteSpace: 'nowrap',
+                                                overflow: 'hidden',
+                                                textOverflow: 'ellipsis',
+                                              }}
+                                            >
+                                              {isCustomSimpleCompleted ? (customSimpleSummary || 'فورمة مخصصة ✓') : 'ملء الفورمة المخصصة'}
+                                            </button>
+                                          ) : specialType && trimmedVal.startsWith('{') ? (
                                             <button
                                               type="button"
                                               onClick={() =>
@@ -3573,6 +4019,39 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
                       }}
                     >
                       {waFormat === 'pdf' ? 'PDF' : 'صورة'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSendDoctorWhatsApp()}
+                      disabled={!activeDoctorInfo.hasPhone || sendingDoctorWa}
+                      title={
+                        !activeDoctorInfo.hasDoctor
+                          ? 'لا يوجد طبيب محيل مرتبط بهذه الزيارة'
+                          : !activeDoctorInfo.hasPhone
+                            ? `لا يوجد رقم هاتف مسجل للطبيب (${formatReferringDoctorLabel(activeDoctorInfo.name)})`
+                            : `إرسال التقرير يدوياً إلى واتساب ${formatReferringDoctorLabel(activeDoctorInfo.name)} (${activeDoctorInfo.rawPhone})`
+                      }
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        minHeight: '38px',
+                        padding: '8px 13px',
+                        borderRadius: '8px',
+                        border: activeDoctorInfo.hasPhone
+                          ? '1px solid rgba(2, 132, 199, 0.45)'
+                          : '1px solid var(--border-color)',
+                        backgroundColor: activeDoctorInfo.hasPhone
+                          ? 'rgba(2, 132, 199, 0.1)'
+                          : 'var(--bg-input)',
+                        color: activeDoctorInfo.hasPhone ? '#0284c7' : 'var(--text-dim)',
+                        fontSize: '13px',
+                        fontWeight: 800,
+                        cursor: activeDoctorInfo.hasPhone && !sendingDoctorWa ? 'pointer' : 'not-allowed',
+                      }}
+                    >
+                      {sendingDoctorWa ? <Loader2 size={15} className="animate-spin" /> : <Stethoscope size={15} />}
+                      <span>{waFormat === 'pdf' ? 'واتساب الطبيب PDF' : 'واتساب الطبيب'}</span>
                     </button>
                   </div>
 
@@ -4147,6 +4626,22 @@ function UnifiedPatientsResultsView({ defaultFilter = 'ALL' }: { defaultFilter?:
           onSave={(jsonString: string) => {
             handleResultChange(specialModal.testId, jsonString);
             setSpecialModal(null);
+          }}
+        />
+      )}
+      {customSimpleModal && activeVisit && (
+        <CustomSimpleFormEntryModal
+          isOpen={true}
+          onClose={() => setCustomSimpleModal(null)}
+          formRecord={customSimpleModal.formRecord}
+          patientName={activeVisit.patient?.name || ''}
+          testName={customSimpleModal.testName}
+          initialJsonValue={editedResults[customSimpleModal.testId] || ''}
+          primaryColor={labProfile?.primaryColor}
+          paperSize={labProfile?.paperSize === 'A5' ? 'A5' : 'A4'}
+          onSave={(jsonString: string) => {
+            handleResultChange(customSimpleModal.testId, jsonString);
+            setCustomSimpleModal(null);
           }}
         />
       )}

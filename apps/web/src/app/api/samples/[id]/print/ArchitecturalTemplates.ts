@@ -9,6 +9,12 @@ import {
   TEMPLATE_TO_HEADER_STYLE_MAP,
   HEADER_STYLE_TO_TEMPLATE_MAP,
 } from '@lab-manager/domain';
+import {
+  expandHexColor6,
+  isFullRowFlexibleSupervisorsMode,
+  renderFlexibleSupervisorsHtml,
+  resolveEffectiveA5AppearanceSettings,
+} from '../../../../../lib/appearanceThemePack';
 
 function escapeHtmlSafe(str: unknown): string {
   if (str === null || str === undefined) return '';
@@ -436,11 +442,15 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
 
   const d = resolveArchitecturalDesignId(settings, template) || 'sana_editorial_sweep';
   const p = sanitizeColor(primaryCol || settings?.primaryColor, '#1d4b8f');
+  const pHex = expandHexColor6(p, '#1d4b8f');
   const s = sanitizeColor(settings?.secondaryColor, '#3b82f6');
   const isA5 = paperSize === 'A5';
+  const a5Eff = resolveEffectiveA5AppearanceSettings(settings, isA5 ? 'A5' : 'A4');
   const rawPadY = Number(settings?.headerPaddingY);
   const padY = isA5
-    ? Math.max(2, Math.round((Number.isFinite(rawPadY) ? rawPadY : 10) * 0.72))
+    ? a5Eff.headerPaddingY !== undefined
+      ? Math.max(0, Math.min(36, Math.round(a5Eff.headerPaddingY)))
+      : Math.max(2, Math.round((Number.isFinite(rawPadY) ? rawPadY : 10) * 0.72))
     : Number.isFinite(rawPadY)
       ? Math.max(0, Math.min(36, rawPadY))
       : 10;
@@ -469,9 +479,14 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
   const textAlign = alignNorm === 'center' ? 'center' : alignNorm === 'left' ? 'left' : 'right';
 
   const getLabNameCss = (isDarkBg: boolean) => {
-    const sz = isA5 ? Math.max(14, Math.round((labNameFontSize || 23) * 0.78)) : labNameFontSize || 23;
+    const sz = isA5
+      ? a5Eff.labNameFontSize !== undefined
+        ? Math.max(12, Math.round(a5Eff.labNameFontSize))
+        : Math.max(14, Math.round((labNameFontSize || 23) * 0.78))
+      : labNameFontSize || 23;
     const hasExplicitLabColor = typeof settings?.labNameColor === 'string' && settings.labNameColor.trim() !== '';
     const colRaw = sanitizeColor(hasExplicitLabColor ? settings.labNameColor : labNameColor, isDarkBg ? '#ffffff' : p);
+    const colHex = expandHexColor6(colRaw, pHex);
     const darkBgRef = sanitizeColor(settings?.headerBgColor || p, '#0c4a6e');
     const col = isBwArrows
       ? '#000000'
@@ -482,7 +497,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
     if (labNameStyle === 'BOLD') {
       css += ` border-bottom:2.5px solid ${isBwArrows ? '#000000' : (isDarkBg ? 'rgba(255,255,255,0.85)' : s)}; padding-bottom:2px; letter-spacing:-0.3px;`;
     } else if (labNameStyle === 'MODERN_BADGE') {
-      css += ` background:${isBwArrows ? '#ffffff' : (isDarkBg ? 'rgba(255,255,255,0.2)' : `${col}15`)}; border:1.5px solid ${isBwArrows ? '#000000' : (isDarkBg ? 'rgba(255,255,255,0.45)' : `${col}45`)}; padding:2px 11px; border-radius:8px;`;
+      css += ` background:${isBwArrows ? '#ffffff' : (isDarkBg ? 'rgba(255,255,255,0.2)' : `${colHex}15`)}; border:1.5px solid ${isBwArrows ? '#000000' : (isDarkBg ? 'rgba(255,255,255,0.45)' : `${colHex}45`)}; padding:2px 11px; border-radius:8px;`;
     } else if (labNameStyle === 'ELEGANT_BORDER') {
       css += ` border:2px double ${isBwArrows ? '#000000' : (isDarkBg ? '#ffffff' : col)}; outline:1px solid ${isBwArrows ? '#000000' : (isDarkBg ? 'rgba(255,255,255,0.45)' : s)}; outline-offset:2px; padding:2px 11px; border-radius:4px;`;
     }
@@ -496,14 +511,41 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
         ? [{ name: safeDocName, title: safeDocTitle }]
         : [];
 
+  const useFullRowHeaderOwners =
+    showOwnerHdr && activeOwners.length > 0 && isFullRowFlexibleSupervisorsMode(settings);
+
   const hdrOwnersHtml = (nameCol: string, subCol: string) => {
     if (!showOwnerHdr || activeOwners.length === 0) return '';
+    const flexibleOwnersHtml = renderFlexibleSupervisorsHtml(activeOwners, settings, {
+      paperSize,
+      nameColor: nameCol,
+      titleColor: subCol,
+      dividerColor: subCol,
+    });
+    if (flexibleOwnersHtml) {
+      return flexibleOwnersHtml;
+    }
     return `<div style="font-size:${isA5 ? 8.5 : 9.8}px; margin-top:3px;">${activeOwners
       .map(
         (o) =>
           `<div><strong style="color:${nameCol};">${o.name}</strong>${o.title ? ` <span style="color:${subCol}; font-size:${isA5 ? 7.8 : 8.6}px;">— ${o.title}</span>` : ''}</div>`
       )
       .join('')}</div>`;
+  };
+
+  const fullRowHdrOwnersHtml = (nameCol: string, subCol: string, extraWrapCss = '') => {
+    if (!useFullRowHeaderOwners) return '';
+    const effNameCol = isBwArrows ? '#000000' : nameCol;
+    const effSubCol = isBwArrows ? '#334155' : subCol;
+    const rendered = renderFlexibleSupervisorsHtml(activeOwners, settings, {
+      paperSize,
+      nameColor: effNameCol,
+      titleColor: effSubCol,
+      dividerColor: isBwArrows ? '#475569' : `${pHex}40`,
+      fullWidthRow: true,
+    });
+    if (!rendered) return '';
+    return `<div data-supervisors-fullrow="1" dir="rtl" style="width:100%; box-sizing:border-box; margin-top:${isA5 ? 5 : 7}px; padding-top:${isA5 ? 4 : 6}px; border-top:1px solid ${isBwArrows ? '#cbd5e1' : `${pHex}24`}; ${extraWrapCss}">${rendered}</div>`;
   };
 
   const contactItems: Array<{ icon: keyof typeof CONTACT_SVG; text: string; ltr?: boolean }> = [];
@@ -548,7 +590,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
       ) : ''}
       ${renderArchAccreditationBadge(isDarkBg)}
       ${showLicense ? `<div style="font-size:8.4px; color:${mutedCol}; opacity:0.85; margin-top:1px;">${safeLicense}</div>` : ''}
-      ${hdrOwnersHtml(isDarkBg ? '#ffffff' : p, mutedCol)}
+      ${useFullRowHeaderOwners ? '' : hdrOwnersHtml(isDarkBg ? '#ffffff' : p, mutedCol)}
       ${hdrContactLine(mutedCol)}
     </div>`;
 
@@ -606,6 +648,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
     return `
       <div class="header-border" dir="rtl" style="padding:${padY}px 0 ${Math.max(6, padY)}px; margin-bottom:${isA5 ? 8 : 11}px; border-bottom:none !important;">
         ${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'none'), nameBlock(false, p, '#475569', true), side, 'right', divider)}
+        ${fullRowHdrOwnersHtml(p, '#475569')}
       </div>`;
   }
 
@@ -615,6 +658,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
     return `
       <div class="header-border" dir="rtl" style="border-bottom:2px solid ${p}; padding:${Math.max(2, padY - 4)}px 0 ${padY}px; margin-bottom:10px;">
         ${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'none'), nameBlock(false, s, '#475569'), side, 'right')}
+        ${fullRowHdrOwnersHtml(p, '#475569')}
       </div>`;
   }
 
@@ -629,6 +673,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
     return `
       <div class="header-border" dir="rtl" style="padding:${padY}px ${isA5 ? 6 : 12}px ${padY}px; border-bottom:2px double ${s}; margin-bottom:10px;">
         ${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'shield'), nameBlock(false, s, '#475569'), side, 'center')}
+        ${fullRowHdrOwnersHtml(p, '#475569')}
       </div>`;
   }
 
@@ -638,6 +683,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
     return `
       <div class="header-border" dir="rtl" style="padding:${padY}px 0 ${padY}px; border-bottom:2px solid ${p}45; margin-bottom:10px;">
         ${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'white_badge'), nameBlock(false, s, '#475569'), side, 'right')}
+        ${fullRowHdrOwnersHtml(p, '#475569')}
       </div>`;
   }
 
@@ -647,6 +693,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
     return `
       <div class="header-border" dir="rtl" style="padding:${isA5 ? 18 : 26}px 0 ${padY}px; margin-bottom:9px; border-bottom:none !important;">
         ${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'circle'), `<div style="padding-top:${isA5 ? 12 : 18}px;">${nameBlock(false, s, '#475569')}</div>`, side, 'right')}
+        ${fullRowHdrOwnersHtml(p, '#475569')}
       </div>`;
   }
 
@@ -661,6 +708,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
     return `
       <div class="header-border" dir="rtl" style="padding:${padY}px 0 ${padY}px; border-bottom:2px solid ${p}; margin-bottom:10px;">
         ${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'circle'), nameBlock(false, s, '#475569'), side, 'center')}
+        ${fullRowHdrOwnersHtml(p, '#475569')}
       </div>`;
   }
 
@@ -670,6 +718,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
     return `
       <div class="header-border" dir="rtl" style="padding:${Math.max(2, padY - 4)}px 0 ${padY}px; margin-bottom:9px; border-bottom:none !important;">
         ${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'circle'), nameBlock(false, s, '#475569'), side, 'right')}
+        ${fullRowHdrOwnersHtml(p, '#475569')}
         <svg viewBox="0 0 600 28" style="width:100%; height:20px; display:block; margin-top:4px;" preserveAspectRatio="none">
           <path d="M0,14 L180,14 L192,8 L202,20 L214,2 L226,26 L236,10 L248,14 L600,14" fill="none" stroke="${p}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
@@ -689,6 +738,7 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
     return `
       <div class="header-border" dir="rtl" style="padding:${Math.max(4, padY - 2)}px 0 ${padY + 6}px; min-height:${isA5 ? '78px' : '102px'}; border-bottom:none !important;">
         ${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, logoAlignRaw !== 'left', 'frosted'), nameBlock(true, '#fde68a', 'rgba(255,255,255,0.88)'), leftBlock, 'right')}
+        ${fullRowHdrOwnersHtml(p, '#475569', `background:rgba(255,255,255,0.94); border-radius:6px; padding:${isA5 ? '4px 8px' : '5px 10px'}; border-top:none;`)}
       </div>`;
   }
 
@@ -696,13 +746,13 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
   if (d === 'mayo_hospital_journal') {
     const mayoBadgeLabel = safeAccreditation || 'ACCREDITED CLINICAL LAB';
     const side = `<div style="display:flex; align-items:center; gap:9px;"><div style="text-align:left;" dir="ltr"><div class="lab-accreditation-badge" dir="auto" style="display:inline-block; font-size:7.8px; font-weight:900; letter-spacing:1px; color:${s}; border:1px solid ${s}; padding:2px 6px; border-radius:3px;">${mayoBadgeLabel}</div>${showTagline ? `<div dir="rtl" style="font-size:9px; color:#475569; margin-top:3px; font-weight:700;">${safeTagline}</div>` : ''}</div>${hdrCodesHtml()}</div>`;
-    return `<div class="header-border" dir="rtl" style="padding:${Math.max(2, padY - 4)}px 0 ${padY}px; margin-bottom:10px; border-bottom:3px double ${p};">${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'none'), nameBlock(false, s, '#64748b'), side, 'right')}</div>`;
+    return `<div class="header-border" dir="rtl" style="padding:${Math.max(2, padY - 4)}px 0 ${padY}px; margin-bottom:10px; border-bottom:3px double ${p};">${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'none'), nameBlock(false, s, '#64748b'), side, 'right')}${fullRowHdrOwnersHtml(p, '#64748b')}</div>`;
   }
 
   // 10. FLOATING GLASS CANOPY
   if (d === 'floating_glass_canopy') {
     const side = `<div style="display:flex; align-items:center; gap:8px;">${showTagline ? `<span style="font-size:9.2px; font-weight:800; color:${p}; background:${p}10; padding:3px 9px; border-radius:999px;">${safeTagline}</span>` : ''}${hdrCodesHtml()}</div>`;
-    return `<div class="header-border" dir="rtl" style="margin-top:${isA5 ? 8 : 14}px; margin-bottom:11px; border-bottom:none !important;"><div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:${Math.max(6, padY)}px 14px; box-shadow:0 8px 20px rgba(15,23,42,0.1);">${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'white_badge'), nameBlock(false, s, '#64748b'), side, 'right')}</div></div>`;
+    return `<div class="header-border" dir="rtl" style="margin-top:${isA5 ? 8 : 14}px; margin-bottom:11px; border-bottom:none !important;"><div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:${Math.max(6, padY)}px 14px; box-shadow:0 8px 20px rgba(15,23,42,0.1);">${arrangeWithLogoAlign(renderLogoVisualBlock(settings, p, s, paperSize, false, 'white_badge'), nameBlock(false, s, '#64748b'), side, 'right')}${fullRowHdrOwnersHtml(p, '#64748b')}</div></div>`;
   }
 
   // 11. CORNER ARC MINIMAL
@@ -716,11 +766,11 @@ export function renderArchitecturalHeader(input: ArchitecturalHeaderInput): stri
       logoAlignRaw === 'auto' || !logoAlignRaw || logoAlignRaw === 'right'
         ? `<div style="margin-top:${negTopPx}px; margin-right:${negRightPx}px; margin-left:${isA5 ? '12px' : '20px'};">${renderLogoVisualBlock(settings, p, s, paperSize, true, 'none')}</div>`
         : renderLogoVisualBlock(settings, p, s, paperSize, false, 'none');
-    return `<div class="header-border" dir="rtl" style="padding:0 0 ${padY + 4}px; min-height:${isA5 ? '72px' : '90px'}; border-bottom:1.5px solid ${p}35; margin-bottom:10px;">${arrangeWithLogoAlign(logoWrapped, nameBlock(false, s, '#475569'), side, 'right')}</div>`;
+    return `<div class="header-border" dir="rtl" style="padding:0 0 ${padY + 4}px; min-height:${isA5 ? '72px' : '90px'}; border-bottom:1.5px solid ${p}35; margin-bottom:10px;">${arrangeWithLogoAlign(logoWrapped, nameBlock(false, s, '#475569'), side, 'right')}${fullRowHdrOwnersHtml(p, '#475569')}</div>`;
   }
 
   // 12. MONOCHROME PRINT MASTER
   const monoDiv = hasLogo ? `<div style="width:2px; height:48px; background:#0f172a; flex-shrink:0;"></div>` : '';
   const monoSide = `<div style="display:flex; align-items:center; gap:8px;">${showTagline ? `<span style="font-size:9.2px; font-weight:800; border:1px solid #0f172a; padding:2px 8px;">${safeTagline}</span>` : ''}${hdrCodesHtml()}</div>`;
-  return `<div class="header-border" dir="rtl" style="border-bottom:2.5px solid #0f172a; padding:${Math.max(2, padY - 4)}px 0 ${padY}px; margin-bottom:10px;">${arrangeWithLogoAlign(renderLogoVisualBlock(settings, '#0f172a', '#475569', paperSize, false, 'none'), nameBlock(false, '#334155', '#475569'), monoSide, 'right', monoDiv)}</div>`;
+  return `<div class="header-border" dir="rtl" style="border-bottom:2.5px solid #0f172a; padding:${Math.max(2, padY - 4)}px 0 ${padY}px; margin-bottom:10px;">${arrangeWithLogoAlign(renderLogoVisualBlock(settings, '#0f172a', '#475569', paperSize, false, 'none'), nameBlock(false, '#334155', '#475569'), monoSide, 'right', monoDiv)}${fullRowHdrOwnersHtml('#0f172a', '#475569')}</div>`;
 }

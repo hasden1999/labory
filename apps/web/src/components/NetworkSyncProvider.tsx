@@ -66,14 +66,13 @@ export default function NetworkSyncProvider({ children }: { children: React.Reac
 
   const ensureClientPairedIfNeeded = useCallback(async (): Promise<string> => {
     if (typeof window === 'undefined') return '';
-    let token = localStorage.getItem('labryo_device_token') || '';
     const isClientDevice = !isLocalhostRuntime();
+    if (!isClientDevice) return '';
 
+    let token = localStorage.getItem('labryo_device_token') || '';
     if (token && !document.cookie.includes('labryo_device_token=')) {
       document.cookie = `labryo_device_token=${token}; path=/; max-age=31536000; SameSite=Lax`;
     }
-
-    if (!isClientDevice) return token;
 
     // Verify existing token or auto-pair on local LAN seamlessly
     try {

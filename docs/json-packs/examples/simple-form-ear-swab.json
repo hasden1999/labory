@@ -1,0 +1,85 @@
+{
+  "packType": "labryo.simple_test_form.v1",
+  "schemaVersion": 1,
+  "meta": {
+    "packId": "custom-form-ear-swab-direct",
+    "titleAr": "فحص مسحة الأذن المباشر",
+    "titleEn": "Ear Swab Direct Examination",
+    "description": "مثال اصطناعي ثانٍ لفحص مسحة أذن مباشرة بجدول مضغوط قابل للتعديل محلياً.",
+    "version": 1
+  },
+  "testCatalog": {
+    "id": "custom-test-ear-swab-direct",
+    "code": "EAR-SWAB",
+    "name": "Ear Swab Direct Examination",
+    "arabicName": "مسحة الأذن المباشرة",
+    "category": "Microbiology & Swabs",
+    "price": 12000,
+    "unit": "HPF",
+    "sampleType": "Swab",
+    "tubeType": "Swab",
+    "refRangeText": "Direct Microscopic Examination"
+  },
+  "formDefinition": {
+    "bannerTitle": "EAR SWAB DIRECT EXAMINATION",
+    "bannerSubtitle": "Wet Mount & Direct Smear",
+    "bannerStyle": "ribbon",
+    "bannerColor": "INHERIT",
+    "bodyLayout": "compact_table",
+    "paperPreference": "INHERIT",
+    "fontSizePx": 14,
+    "highlightAbnormal": true,
+    "showNotesField": true,
+    "fields": [
+      {
+        "key": "pus_cell",
+        "label": "Pus Cells",
+        "arabicLabel": "خلايا القيح",
+        "kind": "descriptor_count_unit",
+        "unit": "HPF",
+        "normalRange": "NIL - Few (0 - 4)",
+        "descriptorOptions": ["NIL", "FEW", "MODERATE", "MANY"],
+        "countOptions": ["0 - 2", "2 - 4", "6 - 8", "10 - 15"],
+        "defaultDescriptor": "NIL",
+        "defaultCount": "",
+        "abnormalDescriptors": ["MODERATE", "MANY"],
+        "maxNormalCount": 4
+      },
+      {
+        "key": "fungal_elements",
+        "label": "Fungal Hyphae / Spores",
+        "arabicLabel": "الفطريات",
+        "kind": "select",
+        "normalRange": "Not seen",
+        "options": ["Not seen", "Budding yeast (+)", "Fungal hyphae seen (++)", "Aspergillus-like hyphae"],
+        "defaultValue": "Not seen",
+        "abnormalValues": ["Budding yeast (+)", "Fungal hyphae seen (++)", "Aspergillus-like hyphae"]
+      },
+      {
+        "key": "epithelial_cell",
+        "label": "Epithelial Cells",
+        "arabicLabel": "الخلايا الظهارية",
+        "kind": "bracketed_value",
+        "normalRange": "Few",
+        "options": ["NIL", "FEW", "+", "++"],
+        "defaultValue": "FEW"
+      },
+      {
+        "key": "others",
+        "label": "Others",
+        "arabicLabel": "أخرى",
+        "kind": "text",
+        "normalRange": "No other findings seen",
+        "options": ["No other findings seen", "Gram positive cocci", "Gram negative bacilli"],
+        "defaultValue": "No other findings seen",
+        "abnormalValues": ["Gram positive cocci", "Gram negative bacilli"]
+      }
+    ],
+    "normalPreset": {
+      "pus_cell": { "descriptor": "NIL", "count": "" },
+      "fungal_elements": "Not seen",
+      "epithelial_cell": "FEW",
+      "others": "No other findings seen"
+    }
+  }
+}

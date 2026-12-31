@@ -29,6 +29,12 @@ import { toEnglishDigits, formatEnglishDate, formatEnglishDateTime, isBloodGroup
 import { calculateLipidPanel, LIPID_REFERENCE_SOURCES, LIPID_CATALOG_IDS, normalizeLipidUnit, classifyResultRange, formatClinicalAge, computeHomaIrFromTestEntries, computeAllDerivedTests, isHomaIrTest, normalizeSectionToEnglish, parseSampleClinicalContext } from '@lab-manager/domain';
 import { INITIAL_TESTS_CATALOG } from '@lab-manager/data';
 import { resolveReferenceRange } from '../../../../../lib/orderHelpers';
+import {
+  hasEffectiveCustomSimpleFormResult,
+  parseCustomSimpleFormResult,
+  resolveCustomSimpleFormForTest,
+} from '../../../../../lib/customSimpleForms';
+import { resolveEffectiveA5AppearanceSettings } from '../../../../../lib/appearanceThemePack';
 import { renderPrintBodyPages } from './PrintBody';
 import { renderPrintHeader, renderPatientMetaBox, getA5CompactHeaderCss, generateBarcodePatternSvg, HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, isModernCuratedTemplate, sanitizeReportLicense, sanitizeCssColor, renderReportWatermarkLayer, getReportWatermarkCss } from './PrintHeader';
 import {
@@ -527,6 +533,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       try {
         const parsed = JSON.parse(trimmed);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (parsed._formType === 'CUSTOM_SIMPLE_FORM') {
+            return hasEffectiveCustomSimpleFormResult(trimmed);
+          }
           const meaningfulEntries = Object.entries(parsed).filter(([k, v]) => {
             if (k === '_formType' || k === 'formType' || k === 'version') return false;
             if (v === null || v === undefined) return false;
@@ -643,6 +652,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       })
     : preFilteredTests;
 
+  const isCustomSimpleItem = (t: any): boolean =>
+    Boolean(parseCustomSimpleFormResult(t?.resultValue) || resolveCustomSimpleFormForTest(t, settings));
+
   // Filter tests by requested section for completeness checking
   let targetTestsToCheck = selectedSampleTests;
   if (sectionParam === 'cbc' || sectionParam === 'fbc') {
@@ -659,8 +671,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     targetTestsToCheck = targetTestsToCheck.filter(isBhcgTest);
   } else if (sectionParam === 'culture' || sectionParam === 'microbiology') {
     targetTestsToCheck = targetTestsToCheck.filter(isCultureTest);
+  } else if (sectionParam === 'custom_simple') {
+    targetTestsToCheck = targetTestsToCheck.filter(isCustomSimpleItem);
   } else if (sectionParam === 'general' || sectionParam === 'chemistry') {
-    targetTestsToCheck = targetTestsToCheck.filter(isGeneralTest);
+    targetTestsToCheck = targetTestsToCheck.filter((t: any) => isGeneralTest(t) && !isCustomSimpleItem(t));
   }
 
   // Clinical Safety Rule: NEVER print tests that have no entered result
@@ -947,12 +961,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       template === 'PREPRINTED_STATIONERY'
     )
   );
+  const a5Eff = resolveEffectiveA5AppearanceSettings(settings, paperSize);
   const defaultTop = (isPreprinted || hasLetterheadBg) ? 35 : 15;
   const defaultBottom = (isPreprinted || hasLetterheadBg) ? 25 : 15;
-  const rawTop = settings.topMarginMm ?? defaultTop;
-  const rawBottom = settings.bottomMarginMm ?? defaultBottom;
-  const rawLeft = settings.leftMarginMm ?? 12;
-  const rawRight = settings.rightMarginMm ?? 12;
+  const rawTop = a5Eff.topMarginMm ?? settings.topMarginMm ?? defaultTop;
+  const rawBottom = a5Eff.bottomMarginMm ?? settings.bottomMarginMm ?? defaultBottom;
+  const rawLeft = a5Eff.leftMarginMm ?? settings.leftMarginMm ?? 12;
+  const rawRight = a5Eff.rightMarginMm ?? settings.rightMarginMm ?? 12;
 
   const topMm = clampMargin(rawTop, 0, 100, defaultTop);
   const bottomMm = clampMargin(rawBottom, 0, 100, defaultBottom);
@@ -966,7 +981,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 
   // Advanced Sheet & Element Visibility Settings
   const showLabName = settings.showLabName !== false;
-  const labNameFontSize = settings.labNameFontSize || 20;
+  const labNameFontSize = a5Eff.labNameFontSize ?? settings.labNameFontSize ?? 20;
   const labNameColor = sanitizeCssColor(settings.labNameColor, primaryCol);
   const labNameAlignment = settings.labNameAlignment || 'RIGHT';
   const labNameStyle = settings.labNameStyle || 'DEFAULT';

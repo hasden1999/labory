@@ -15,7 +15,10 @@ import { shutdownDbCleanly } from '../../apps/web/src/lib/prisma';
 async function runPdfGoldenTest() {
   console.log('🧪 [Golden Test] Testing Production Web PrintHeader + PrintBody + Puppeteer PDF Pipeline...');
 
-  const artifactsDir = path.resolve(__dirname, 'artifacts');
+  const artifactsDir =
+    process.env.UPDATE_GOLDEN === '1'
+      ? path.resolve(__dirname, 'artifacts')
+      : process.env.LABRYO_GOLDEN_DIR || path.resolve(__dirname, 'artifacts');
   if (!fs.existsSync(artifactsDir)) {
     fs.mkdirSync(artifactsDir, { recursive: true });
   }

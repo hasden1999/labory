@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('electronDesktop', {
   close: () => ipcRenderer.send('window-close'),
   printDocument: (url, printOptions) => ipcRenderer.invoke('print-document', { url, printOptions }),
   getPrinters: () => ipcRenderer.invoke('get-printers'),
+  inspectPrinter: (params) => ipcRenderer.invoke('printer:inspect', params || {}),
+  openPrinterSettings: (params) => ipcRenderer.invoke('printer:open-settings', params || {}),
   openCashDrawer: (params) => ipcRenderer.invoke('pos:open-cash-drawer', params || {}),
   generateReportImage: (params) => ipcRenderer.invoke('report:generate-image', params),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),

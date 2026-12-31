@@ -11,13 +11,16 @@ import {
   Phone,
   RefreshCw,
   Send,
+  Stethoscope,
   Trash2,
+  User,
   X,
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
 import { useToast } from '../Toast';
 import { formatEnglishDateTime, toEnglishDigits } from '../../lib/formatters';
+import { formatReferringDoctorLabel } from '../../lib/orderHelpers';
 import { shareReportToWhatsApp } from '../../lib/shareReportToWhatsApp';
 
 export type OutboxJobStatus =
@@ -34,6 +37,8 @@ export interface OutboxJobItem {
   status: OutboxJobStatus;
   phone: string;
   patientName: string | null;
+  recipientRole?: 'PATIENT' | 'DOCTOR';
+  doctorName?: string | null;
   sampleId: string | null;
   sampleNumber: number | string | null;
   hasMedia: boolean;
@@ -309,11 +314,19 @@ export default function WhatsAppOutboxPanel({ waConnected = false }: WhatsAppOut
       const caption =
         job.captionPreview ||
         `تقرير التحاليل الطبية - ${job.patientName || 'المريض'}${job.sampleNumber != null ? ` (#${job.sampleNumber})` : ''}`;
+      const isDoctorJob = job.recipientRole === 'DOCTOR';
       const res = await shareReportToWhatsApp({
         sampleId: job.sampleId,
         phone: job.phone,
         caption,
         bypassWhatsAppWeb: true,
+        ...(isDoctorJob
+          ? {
+              recipientRole: 'DOCTOR' as const,
+              doctorName: job.doctorName || undefined,
+              markDelivered: false,
+            }
+          : {}),
       });
       if (res.ok) {
         toast.success(res.message);
@@ -694,7 +707,7 @@ export default function WhatsAppOutboxPanel({ waConnected = false }: WhatsAppOut
                 fontSize: '11.5px',
               }}
             >
-              <th style={{ textAlign: 'right', padding: '10px 12px', fontWeight: 800 }}>المريض والعينة</th>
+              <th style={{ textAlign: 'right', padding: '10px 12px', fontWeight: 800 }}>المستلم والعينة</th>
               <th style={{ textAlign: 'right', padding: '10px 12px', fontWeight: 800 }}>رقم الهاتف</th>
               <th style={{ textAlign: 'center', padding: '10px 10px', fontWeight: 800 }}>الحالة</th>
               <th style={{ textAlign: 'center', padding: '10px 8px', fontWeight: 800 }}>المحاولات</th>
@@ -743,11 +756,57 @@ export default function WhatsAppOutboxPanel({ waConnected = false }: WhatsAppOut
                           : 'transparent',
                     }}
                   >
-                    {/* Patient & Sample Info */}
+                    {/* Recipient (Patient or Referring Doctor) & Sample Info */}
                     <td style={{ padding: '10px 12px', verticalAlign: 'middle' }}>
-                      <div style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: '13px' }}>
-                        {job.patientName || 'مريض غير محدد'}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        {job.recipientRole === 'DOCTOR' ? (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              padding: '1.5px 7px',
+                              borderRadius: '999px',
+                              backgroundColor: 'rgba(2, 132, 199, 0.14)',
+                              color: '#0284c7',
+                              fontSize: '10.5px',
+                              fontWeight: 900,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <Stethoscope size={11} />
+                            <span>طبيب محيل</span>
+                          </span>
+                        ) : job.channel === 'WHATSAPP_RESULT' ? (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              padding: '1.5px 7px',
+                              borderRadius: '999px',
+                              backgroundColor: 'rgba(22, 163, 74, 0.12)',
+                              color: '#15803d',
+                              fontSize: '10.5px',
+                              fontWeight: 800,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <User size={11} />
+                            <span>مريض</span>
+                          </span>
+                        ) : null}
+                        <span style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: '13px' }}>
+                          {job.recipientRole === 'DOCTOR'
+                            ? formatReferringDoctorLabel(job.doctorName)
+                            : job.patientName || 'مريض غير محدد'}
+                        </span>
                       </div>
+                      {job.recipientRole === 'DOCTOR' && job.patientName && (
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontWeight: 700, marginTop: '2px' }}>
+                          المريض: {job.patientName}
+                        </div>
+                      )}
                       <div
                         style={{
                           display: 'flex',
@@ -1000,7 +1059,11 @@ export default function WhatsAppOutboxPanel({ waConnected = false }: WhatsAppOut
                               gap: '4px',
                               whiteSpace: 'nowrap',
                             }}
-                            title="فتح محادثة المريض في واتساب سطح المكتب مع إرفاق صور التقرير"
+                            title={
+                              job.recipientRole === 'DOCTOR'
+                                ? 'فتح محادثة الطبيب المحيل في واتساب سطح المكتب مع إرفاق صور التقرير'
+                                : 'فتح محادثة المريض في واتساب سطح المكتب مع إرفاق صور التقرير'
+                            }
                           >
                             <ExternalLink size={12} />
                             <span>مشاركة مباشرة</span>

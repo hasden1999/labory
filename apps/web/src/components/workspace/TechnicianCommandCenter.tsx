@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { apiRequest } from '../../lib/api';
+import { confirmResultClear, reconcileResults, resultWriteOptions, staleResultMessage } from '../../lib/resultSafety';
 import { useToast } from '../Toast';
 import { useLab } from '../LabContext';
 import PrintPreviewModal from '../common/PrintPreviewModal';
@@ -79,6 +80,7 @@ interface Sample {
   remainingAmount: number;
   notes?: string;
   createdAt: string;
+  updatedAt?: string | null;
   tests: SampleTest[];
 }
 
@@ -101,6 +103,8 @@ export default function TechnicianCommandCenter({
   // Active Results Form State
   const [testResults, setTestResults] = useState<{ [testId: string]: string }>({});
   const [savingResults, setSavingResults] = useState(false);
+  const baseSample = useRef<Sample | null>(null);
+  const dirtyRows = useRef(new Set<string>());
   const [activeInputIndex, setActiveInputIndex] = useState<number>(0);
 
   // Quick Patient Intake Modal
@@ -133,7 +137,7 @@ export default function TechnicianCommandCenter({
     if (!silent) setLoading(true);
     try {
       const qParam = debouncedSearch ? `&query=${encodeURIComponent(debouncedSearch)}` : '';
-      const res = await apiRequest(`/samples?dateFilter=TODAY&limit=100&page=1${qParam}`);
+      const res = await apiRequest(`/samples?dateFilter=TODAY&limit=100&page=1${qParam}`, 'GET', undefined, { forceRevalidate: silent });
       const list: Sample[] = Array.isArray(res)
         ? res
         : Array.isArray(res?.samples)
@@ -185,14 +189,32 @@ export default function TechnicianCommandCenter({
     };
   }, [loadSamples]);
 
+  const [resultConflict, setResultConflict] = useState<string | null>(null);
+
   // 3. Sync Results when Selected Sample changes
   useEffect(() => {
     if (selectedSample && Array.isArray(selectedSample.tests)) {
+      const sameSample = baseSample.current?.id === selectedSample.id;
+      if (!sameSample) {
+        dirtyRows.current.clear();
+        setResultConflict(null);
+      }
+      const { conflicts, retained } = reconcileResults(
+        sameSample ? baseSample.current!.tests : [], selectedSample.tests, row => dirtyRows.current.has(row.id)
+      );
+      if (conflicts.length) {
+        setResultConflict(staleResultMessage);
+        toast.warning(staleResultMessage);
+        return;
+      }
+      setResultConflict(null);
+      baseSample.current = selectedSample;
       const mapping: { [testId: string]: string } = {};
       selectedSample.tests.forEach((st) => {
-        mapping[st.id] = st.resultValue || '';
+        mapping[st.id] = retained.has(st.id) ? testResults[st.id] : st.resultValue || '';
       });
       setTestResults(mapping);
+      if (sameSample) return;
       // Auto-focus first input after brief render
       setTimeout(() => {
         if (inputRefs.current[0]) {
@@ -249,6 +271,7 @@ export default function TechnicianCommandCenter({
     else if (val === '3') val = '++ (متوسط)';
     else if (val === '4') val = '+++ (مرتفع جداً)';
 
+    dirtyRows.current.add(testSampleId);
     setTestResults((prev) => ({
       ...prev,
       [testSampleId]: val,
@@ -306,9 +329,9 @@ export default function TechnicianCommandCenter({
     return { status: 'NORMAL', label: 'طبيعي', flag: '✓' };
   };
 
-  // 8. Save Active Results
-  const handleSaveResults = async () => {
-    if (!selectedSample) return;
+  // 8. Save Active Results (with official post-print /amend fallback when locked)
+  const handleSaveResults = async (): Promise<boolean> => {
+    if (!selectedSample) return false;
     setSavingResults(true);
 
     try {
@@ -318,25 +341,66 @@ export default function TechnicianCommandCenter({
         notes: st.notes || '',
       }));
 
-      await apiRequest(`/samples/${selectedSample.id}/results`, 'PUT', { results: updates });
-
-      // Automatically update status to READY if all results filled
-      const allFilled = updates.every((u) => u.resultValue.trim().length > 0);
-      if (allFilled && selectedSample.status !== 'READY') {
-        await apiRequest(`/samples/${selectedSample.id}`, 'PATCH', { status: 'READY' });
+      if (resultConflict || baseSample.current !== selectedSample) throw new Error(staleResultMessage);
+      if (!confirmResultClear(selectedSample.tests, updates)) return false;
+      const allFilled = updates.every(u => u.resultValue.trim().length > 0);
+      let saved: any;
+      try {
+        saved = await apiRequest(`/samples/${selectedSample.id}/results`, 'PUT', {
+          results: updates, markReady: allFilled,
+        }, resultWriteOptions(selectedSample));
+      } catch (putErr: any) {
+        if (putErr?.code === 'LOCKED_AFTER_PRINT') {
+          const reason = window.prompt(
+            'التقرير مقفل بعد الطباعة أو الاعتماد. أدخل سبب التعديل الرسمي (5 أحرف على الأقل):'
+          );
+          if (!reason || reason.trim().length < 5) {
+            if (reason !== null) {
+              toast.warning('يرجى إدخال سبب واضح للتعديل الرسمي (5 أحرف على الأقل).');
+            }
+            return false;
+          }
+          saved = await apiRequest(`/samples/${selectedSample.id}/amend`, 'POST', {
+            reason: reason.trim(),
+            results: updates,
+            status: allFilled ? 'COMPLETED' : 'IN_PROGRESS',
+          }, resultWriteOptions(selectedSample));
+        } else {
+          if (putErr?.status === 412) {
+            setResultConflict(putErr?.message || staleResultMessage);
+            loadSamples(true);
+          }
+          throw putErr;
+        }
+      }
+      if (baseSample.current?.id === saved?.id) {
+        baseSample.current = saved;
+        dirtyRows.current.clear();
+        setResultConflict(null);
+        setSelectedSample(saved);
       }
 
       toast.success('تم حفظ واعتماد نتائج التحاليل بنجاح!', 'تم الحفظ');
       loadSamples(true);
+      return true;
     } catch (err: any) {
       toast.error(err?.message || 'فشل حفظ النتائج', 'خطأ');
+      return false;
     } finally {
       setSavingResults(false);
     }
   };
 
-  // 9. Quick Print Report (always opens Print Preview Modal)
-  const handlePrintReport = (sampleId: string) => {
+  // 9. Quick Print Report (always saves dirty changes safely first, then opens Print Preview Modal)
+  const handlePrintReport = async (sampleId: string) => {
+    if (resultConflict) {
+      toast.error(staleResultMessage);
+      return;
+    }
+    if (selectedSample?.id === sampleId && dirtyRows.current.size > 0) {
+      const ok = await handleSaveResults();
+      if (!ok) return;
+    }
     if (onOpenReport) {
       onOpenReport(sampleId);
     } else {
@@ -823,9 +887,33 @@ export default function TechnicianCommandCenter({
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  {resultConflict && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dirtyRows.current.clear();
+                        baseSample.current = null;
+                        setResultConflict(null);
+                        loadSamples(true);
+                        toast.info('تم تحديث النتائج المحفوظة من الخادم.');
+                      }}
+                      style={{
+                        padding: '6px 10px',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        borderRadius: '7px',
+                        border: '1px solid rgba(220, 38, 38, 0.45)',
+                        background: 'rgba(220, 38, 38, 0.1)',
+                        color: '#b91c1c',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      تعارض — تحميل المحفوظ
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => handlePrintReport(selectedSample.id)}
+                    onClick={() => void handlePrintReport(selectedSample.id)}
                     className="btn-secondary"
                     style={{ padding: '7px 12px', fontSize: '12px', gap: '6px' }}
                   >

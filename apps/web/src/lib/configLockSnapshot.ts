@@ -891,6 +891,24 @@ export async function verifyConfigLockAfterUpgrade(
               }
 
               if (
+                hasNonEmptyRecord(snapExt.customSimpleForms?.items) &&
+                !hasNonEmptyRecord(liveExt.customSimpleForms?.items)
+              ) {
+                extPatch.customSimpleForms = snapExt.customSimpleForms;
+                extModified = true;
+                repairedFields.push('Settings.extendedJson.customSimpleForms');
+              }
+
+              if (
+                hasNonEmptyRecord(snapExt.appearancePackBaseline) &&
+                !hasNonEmptyRecord(liveExt.appearancePackBaseline)
+              ) {
+                extPatch.appearancePackBaseline = snapExt.appearancePackBaseline;
+                extModified = true;
+                repairedFields.push('Settings.extendedJson.appearancePackBaseline');
+              }
+
+              if (
                 Array.isArray(snapExt.supervisors) &&
                 snapExt.supervisors.length > 0 &&
                 (!Array.isArray(liveExt.supervisors) || liveExt.supervisors.length === 0)

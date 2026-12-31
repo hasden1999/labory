@@ -4,6 +4,7 @@ import {
   isSqlitePrimaryEnabled,
   lookupSampleByIdOrNumber,
   markSampleDeliveredSql,
+  recordAuditLogSql,
 } from '../../../../lib/repos';
 import { withAuditActor } from '../../../../lib/auditContext';
 import { broadcastEvent } from '../../../../lib/networkDeviceManager';
@@ -26,9 +27,14 @@ import {
   OutboxMediaItem,
   toOutboxMediaBase64,
 } from '../../../../lib/outboxWorker';
-import { buildArabicWhatsAppClinicalMessage, WaTestLine } from '../../../../lib/orderHelpers';
+import {
+  buildArabicWhatsAppClinicalMessage,
+  buildDoctorResultWhatsAppMessage,
+  formatReferringDoctorLabel,
+  WaTestLine,
+} from '../../../../lib/orderHelpers';
 import { classifyResultRange } from '@lab-manager/domain';
-import { formatEnglishDate, evaluateClinicalResult } from '../../../../lib/formatters';
+import { formatEnglishDate, formatClinicalAge, evaluateClinicalResult } from '../../../../lib/formatters';
 import { requireRole } from '../../../../lib/authSession';
 import { safeApiErrorResponse } from '../../../../lib/safeApiError';
 
@@ -46,6 +52,10 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     const { sampleId, phone: customPhone } = body;
+    const recipientRole: 'PATIENT' | 'DOCTOR' =
+      String(body.recipientRole || '').trim().toUpperCase() === 'DOCTOR' ? 'DOCTOR' : 'PATIENT';
+    const isDoctorRecipient = recipientRole === 'DOCTOR';
+    const shouldMarkDelivered = isDoctorRecipient ? false : body.markDelivered !== false;
     const requestedFormat: 'image' | 'pdf' = String(body.format || 'image').toLowerCase() === 'pdf' ? 'pdf' : 'image';
     const requestedTestIds: string[] = Array.isArray(body.testIds)
       ? body.testIds.map((x: any) => String(x || '').trim()).filter(Boolean)
@@ -67,7 +77,29 @@ export async function POST(request: Request) {
     }
 
     const patient = sample.patient || { name: 'المريض', phone: '' };
-    const patientPhone = (customPhone || patient.phone || '').trim();
+    const sampleDoctorId = (sample as any).doctorId ? String((sample as any).doctorId) : '';
+    const patientFallbackDoctor =
+      !sampleDoctorId ||
+      (patient as any)?.referringDoctor?.id &&
+        String((patient as any).referringDoctor.id) === sampleDoctorId
+        ? (patient as any)?.referringDoctor || null
+        : null;
+    const resolvedDoctorName = String(
+      body.doctorName ||
+        (sample as any).doctor?.name ||
+        (sample as any).referringDoctorName ||
+        patientFallbackDoctor?.name ||
+        ''
+    ).trim();
+    const doctorDisplayLabel = formatReferringDoctorLabel(resolvedDoctorName);
+    const patientPhone = isDoctorRecipient
+      ? String(
+          customPhone ||
+            (sample as any).doctor?.phone ||
+            patientFallbackDoctor?.phone ||
+            ''
+        ).trim()
+      : String(customPhone || patient.phone || '').trim();
     const settings = (await getSettingsSql()) || ({} as any);
     const labName = settings.labName || 'مختبر التحليلات الطبية';
 
@@ -276,13 +308,32 @@ export async function POST(request: Request) {
       });
     });
 
-    const defaultGreeting = buildArabicWhatsAppClinicalMessage({
-      labName,
-      patientName: patient.name,
-      sampleNumber: sample.sampleNumber,
-      date: sample.createdAt ? formatEnglishDate(sample.createdAt) : undefined,
-      lines: clinicalLines,
-    });
+    const ageLabel = formatClinicalAge(patient as any);
+    const genderLabel =
+      patient.gender === 'MALE' || patient.gender === 'ذكر'
+        ? 'ذكر'
+        : patient.gender === 'FEMALE' || patient.gender === 'أنثى' || patient.gender === 'انثى'
+          ? 'أنثى'
+          : '';
+    const patientMeta = [ageLabel && ageLabel !== '-' ? ageLabel : '', genderLabel].filter(Boolean).join(' • ');
+
+    const defaultGreeting = isDoctorRecipient
+      ? buildDoctorResultWhatsAppMessage({
+          labName,
+          doctorName: resolvedDoctorName,
+          patientName: patient.name,
+          patientMeta,
+          sampleNumber: sample.sampleNumber,
+          date: sample.createdAt ? formatEnglishDate(sample.createdAt) : undefined,
+          lines: clinicalLines,
+        })
+      : buildArabicWhatsAppClinicalMessage({
+          labName,
+          patientName: patient.name,
+          sampleNumber: sample.sampleNumber,
+          date: sample.createdAt ? formatEnglishDate(sample.createdAt) : undefined,
+          lines: clinicalLines,
+        });
 
     const formsWithCaptions = activeForms.map((f, idx) => ({
       ...f,
@@ -313,6 +364,17 @@ export async function POST(request: Request) {
         authGuard.via === 'LOOPBACK_SINGLE_USER' ||
         authGuard.via === 'LAN_DEVICE_SINGLE_USER';
 
+      if (body.autoSend === true && isDoctorRecipient) {
+        return NextResponse.json(
+          {
+            success: false,
+            delivered: false,
+            message: 'إرسال النتائج للطبيب المحيل متاح بالإرسال اليدوي المباشر فقط.',
+          },
+          { status: 403 }
+        );
+      }
+
       if (isAutoSendTrigger && !autoSendEnabled) {
         return NextResponse.json(
           {
@@ -336,12 +398,14 @@ export async function POST(request: Request) {
         );
       }
 
-      if (!cleanPhone) {
+      if (!cleanPhone || cleanPhone.length < 8 || cleanPhone.length > 15) {
         return NextResponse.json(
           {
             success: false,
             delivered: false,
-            message: 'رقم هاتف المريض غير متوفر أو غير صالح للإرسال عبر واتساب.',
+            message: isDoctorRecipient
+              ? 'رقم هاتف الطبيب المحيل غير متوفر أو غير صالح للإرسال عبر واتساب.'
+              : 'رقم هاتف المريض غير متوفر أو غير صالح للإرسال عبر واتساب.',
           },
           { status: 400 }
         );
@@ -504,29 +568,47 @@ export async function POST(request: Request) {
               sampleId: sample.id,
               sampleNumber: sample.sampleNumber,
               patientName: patient.name,
+              recipientRole,
+              ...(isDoctorRecipient && resolvedDoctorName ? { doctorName: resolvedDoctorName } : {}),
               items: outboxItems,
-              markDeliveredOnSuccess: true,
+              markDeliveredOnSuccess: shouldMarkDelivered,
             },
           });
 
           if (outcome.delivered) {
             if (!outcome.deduplicated) {
-              await withAuditActor(request, () =>
-                markSampleDeliveredSql(sample.id, { channel: 'WHATSAPP_WEB', recipient: cleanPhone })
-              );
-              broadcastEvent('SAMPLE', 'UPDATE', sample.id, { status: 'DELIVERED' });
+              if (shouldMarkDelivered) {
+                await withAuditActor(request, () =>
+                  markSampleDeliveredSql(sample.id, { channel: 'WHATSAPP_WEB', recipient: cleanPhone })
+                );
+                broadcastEvent('SAMPLE', 'UPDATE', sample.id, { status: 'DELIVERED' });
+              } else if (isDoctorRecipient) {
+                await withAuditActor(request, () =>
+                  recordAuditLogSql({
+                    action: 'DOCTOR_RESULT_SENT',
+                    entity: 'SAMPLE',
+                    entityId: sample.id,
+                    details: `إرسال يدوي لتقرير العينة #${sample.sampleNumber} (${patient.name}) عبر واتساب إلى الطبيب المحيل ${doctorDisplayLabel} (${cleanPhone}) — ${outcome.imagesSentCount ?? imagesSentCount} مرفق (${requestedFormat.toUpperCase()}) بدون تغيير حالة تسليم المريض`,
+                  })
+                );
+              }
             }
 
             const deliveredCount = outcome.imagesSentCount ?? imagesSentCount;
+            const targetRecipientText = isDoctorRecipient
+              ? `واتساب ${doctorDisplayLabel}`
+              : `واتساب المريض (${patient.name})`;
             const successMsg = outcome.deduplicated
-              ? `تم إرسال نفس التقرير الطبي مسبقاً إلى واتساب المريض (${patient.name}) — لإعادة الإرسال يدوياً اضغط زر «إرسال واتساب».`
+              ? `تم إرسال نفس التقرير الطبي مسبقاً إلى ${targetRecipientText} — لإعادة الإرسال يدوياً اضغط زر الإرسال.`
               : requestedFormat === 'pdf'
-                ? `تم إرسال ملف PDF للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+                ? `تم إرسال ملف PDF للتقرير الطبي إلى ${targetRecipientText} بنجاح ✓`
                 : fellBackToPdf
-                  ? `تعذر توليد صور التقرير مؤقتاً؛ تم إرسال ملف PDF للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+                  ? `تعذر توليد صور التقرير مؤقتاً؛ تم إرسال ملف PDF للتقرير الطبي إلى ${targetRecipientText} بنجاح ✓`
                   : deliveredCount > 1
-                    ? `تم إرسال ${deliveredCount} صور منفصلة للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
-                    : `تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض (${patient.name}) بنجاح ✓`;
+                    ? `تم إرسال ${deliveredCount} صور منفصلة للتقرير الطبي إلى ${targetRecipientText} بنجاح ✓`
+                    : isDoctorRecipient
+                      ? `تم إرسال التقرير الطبي إلى ${targetRecipientText} بنجاح ✓`
+                      : `تم إرسال التقرير الطبي تلقائياً إلى ${targetRecipientText} بنجاح ✓`;
 
             return NextResponse.json({
               success: true,
@@ -540,6 +622,9 @@ export async function POST(request: Request) {
               patientName: patient.name,
               patientPhone,
               cleanPhone,
+              recipientRole,
+              ...(isDoctorRecipient && resolvedDoctorName ? { doctorName: resolvedDoctorName } : {}),
+              markedDelivered: shouldMarkDelivered,
               totalForms,
               imagesSentCount: deliveredCount,
               message: successMsg,
@@ -562,9 +647,14 @@ export async function POST(request: Request) {
                 patientName: patient.name,
                 patientPhone,
                 cleanPhone,
+                recipientRole,
+                ...(isDoctorRecipient && resolvedDoctorName ? { doctorName: resolvedDoctorName } : {}),
+                markedDelivered: shouldMarkDelivered,
                 totalForms,
                 imagesSentCount,
-                message: 'تمت جدولة إرسال التقرير الطبي في صندوق الصادر (Outbox) وسيُرسل تلقائياً عند اتصال واتساب.',
+                message: isDoctorRecipient
+                  ? `تمت جدولة إرسال التقرير الطبي إلى ${doctorDisplayLabel} في صندوق الصادر (Outbox) وسيُرسل تلقائياً عند اتصال واتساب.`
+                  : 'تمت جدولة إرسال التقرير الطبي في صندوق الصادر (Outbox) وسيُرسل تلقائياً عند اتصال واتساب.',
               },
               { status: 202 }
             );
@@ -598,19 +688,35 @@ export async function POST(request: Request) {
           }
         }
 
-        // Mark sample as delivered in store
-        await withAuditActor(request, () =>
-          markSampleDeliveredSql(sample.id, { channel: 'WHATSAPP_WEB', recipient: cleanPhone })
-        );
+        // Mark sample as delivered in store ONLY when target is patient (never for referring doctor shares)
+        if (shouldMarkDelivered) {
+          await withAuditActor(request, () =>
+            markSampleDeliveredSql(sample.id, { channel: 'WHATSAPP_WEB', recipient: cleanPhone })
+          );
+        } else if (isDoctorRecipient) {
+          await withAuditActor(request, () =>
+            recordAuditLogSql({
+              action: 'DOCTOR_RESULT_SENT',
+              entity: 'SAMPLE',
+              entityId: sample.id,
+              details: `إرسال يدوي لتقرير العينة #${sample.sampleNumber} (${patient.name}) عبر واتساب إلى الطبيب المحيل ${doctorDisplayLabel} (${cleanPhone}) — ${imagesSentCount} مرفق (${requestedFormat.toUpperCase()}) بدون تغيير حالة تسليم المريض`,
+            })
+          );
+        }
 
+        const targetRecipientText = isDoctorRecipient
+          ? `واتساب ${doctorDisplayLabel}`
+          : `واتساب المريض (${patient.name})`;
         const successMsg =
           requestedFormat === 'pdf'
-            ? `تم إرسال ملف PDF للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+            ? `تم إرسال ملف PDF للتقرير الطبي إلى ${targetRecipientText} بنجاح ✓`
             : fellBackToPdf
-              ? `تعذر توليد صور التقرير مؤقتاً؛ تم إرسال ملف PDF للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
+              ? `تعذر توليد صور التقرير مؤقتاً؛ تم إرسال ملف PDF للتقرير الطبي إلى ${targetRecipientText} بنجاح ✓`
               : imagesSentCount > 1
-                ? `تم إرسال ${imagesSentCount} صور منفصلة للتقرير الطبي إلى واتساب المريض (${patient.name}) بنجاح ✓`
-                : `تم إرسال التقرير الطبي تلقائياً إلى واتساب المريض (${patient.name}) بنجاح ✓`;
+                ? `تم إرسال ${imagesSentCount} صور منفصلة للتقرير الطبي إلى ${targetRecipientText} بنجاح ✓`
+                : isDoctorRecipient
+                  ? `تم إرسال التقرير الطبي إلى ${targetRecipientText} بنجاح ✓`
+                  : `تم إرسال التقرير الطبي تلقائياً إلى ${targetRecipientText} بنجاح ✓`;
 
         return NextResponse.json({
           success: true,
@@ -621,6 +727,9 @@ export async function POST(request: Request) {
           patientName: patient.name,
           patientPhone,
           cleanPhone,
+          recipientRole,
+          ...(isDoctorRecipient && resolvedDoctorName ? { doctorName: resolvedDoctorName } : {}),
+          markedDelivered: shouldMarkDelivered,
           totalForms,
           imagesSentCount,
           message: successMsg,

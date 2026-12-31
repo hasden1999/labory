@@ -408,7 +408,16 @@ async function testMainJsBehavioralAndSecurity() {
     assert.strictEqual(barcodeDriverDefaults.isBarcodePrint, true);
     assert.strictEqual(barcodeDriverDefaults.electronPrintOpts.pageSize, undefined);
     assert.strictEqual(barcodeDriverDefaults.electronPrintOpts.landscape, undefined);
-    assert.strictEqual(barcodeDriverDefaults.electronPrintOpts.scaleFactor, 100);
+    assert.strictEqual(
+      barcodeDriverDefaults.electronPrintOpts.scaleFactor,
+      undefined,
+      'USE_DRIVER_DEFAULTS must omit scaleFactor so Chromium/Windows thermal drivers do not trigger silent orientation/scaling mismatch'
+    );
+    assert.deepStrictEqual(
+      barcodeDriverDefaults.electronPrintOpts.margins,
+      { marginType: 'custom', top: 0, bottom: 0, left: 0, right: 0 },
+      'USE_DRIVER_DEFAULTS must pass zero custom margins matching proven thermal driver behavior'
+    );
     assert.ok(barcodeDriverDefaults.viewportSize && barcodeDriverDefaults.viewportSize.width >= 180);
 
     const barcodeRotated90 = mainExports.buildElectronPrintOptions(
@@ -622,6 +631,13 @@ async function testMainJsBehavioralAndSecurity() {
       !mainSrc.includes('setTimeout(revealMainWindow, 20);'),
     'main.js must use theme-matched backgroundColor, coordinated window:ui-ready reveal (no premature dom-ready+20ms), and non-blocking async autostart'
   );
+  assert.ok(
+    mainSrc.includes("ipcMain.handle('printer:inspect'") &&
+      mainSrc.includes("ipcMain.handle('printer:open-settings'") &&
+      mainSrc.includes('resolveVerifiedPrintersForIpc(') &&
+      mainSrc.includes('electronPrintOpts.usePrinterDefaultPageSize = true;'),
+    'main.js must wire printer:inspect, printer:open-settings with origin+spooler verification and usePrinterDefaultPageSize on Electron >= 41'
+  );
   const providersSrc = fs.readFileSync(path.join(ROOT, 'apps', 'web', 'src', 'components', 'Providers.tsx'), 'utf8');
   assert.ok(
     providersSrc.includes('DesktopUiReadyBeacon') && providersSrc.includes('desktop.notifyUiReady()'),
@@ -642,6 +658,11 @@ function testPreloadAndWhatsappScript() {
   assert.ok(preloadSrc.includes("resetLoopLock: () => ipcRenderer.invoke('updater:reset-loop-lock')"), 'preload.js must expose updater.resetLoopLock');
   assert.ok(preloadSrc.includes("notifyUiReady: () => ipcRenderer.send('window:ui-ready')"), 'preload.js must expose notifyUiReady');
   assert.ok(preloadSrc.includes("setThemePreference: (theme) => ipcRenderer.send('window:theme-changed', theme)"), 'preload.js must expose setThemePreference');
+  assert.ok(
+    preloadSrc.includes("inspectPrinter: (params) => ipcRenderer.invoke('printer:inspect', params || {})") &&
+      preloadSrc.includes("openPrinterSettings: (params) => ipcRenderer.invoke('printer:open-settings', params || {})"),
+    'preload.js must expose inspectPrinter and openPrinterSettings IPC bridges'
+  );
 
   const ps1Src = readDesktopFile('services', 'whatsappAutoPaste.ps1');
   assert.ok(!ps1Src.includes('labryo-whatsapp-paste.log'), 'whatsappAutoPaste.ps1 must NOT log to labryo-whatsapp-paste.log');
@@ -1243,6 +1264,191 @@ async function testRendererCacheGuardAndSelfHeal() {
   }
 }
 
+async function testPrinterDiagnosticsService() {
+  console.log('▶ [7/7] Testing printerDiagnosticsService (strict spooler whitelist, safe PowerShell inspect & rundll32 settings launcher)...');
+
+  const svcPath = path.join(DESKTOP_DIR, 'services', 'printerDiagnosticsService.js');
+  delete require.cache[require.resolve(svcPath)];
+  const svc = require(svcPath);
+
+  // 7a. Mode normalization & JSON parser
+  assert.strictEqual(svc.normalizePrinterSettingsMode('preferences'), 'preferences');
+  assert.strictEqual(svc.normalizePrinterSettingsMode('  PROPERTIES  '), 'properties');
+  assert.strictEqual(svc.normalizePrinterSettingsMode('/c calc.exe'), 'preferences');
+  assert.strictEqual(svc.normalizePrinterSettingsMode(null), 'preferences');
+
+  assert.deepStrictEqual(
+    svc.parsePrinterInspectJson('noise warning\n{"ok":true,"printerName":"LABEL 8","paperWidthMm":50,"paperHeightMm":30}\n'),
+    { ok: true, printerName: 'LABEL 8', paperWidthMm: 50, paperHeightMm: 30 }
+  );
+  assert.deepStrictEqual(
+    svc.parsePrinterInspectJson('{"ok":false,"message":"Unavailable"}'),
+    { ok: false, message: 'Unavailable' }
+  );
+  assert.strictEqual(svc.parsePrinterInspectJson('not json at all'), null);
+  assert.strictEqual(svc.parsePrinterInspectJson(''), null);
+
+  // 7b. Real script discovery & hygiene
+  const resolvedScript = svc.resolvePrinterInspectScriptPath({
+    isPackaged: false,
+    baseDir: path.join(DESKTOP_DIR, 'services'),
+  });
+  assert.ok(resolvedScript && resolvedScript.endsWith('printerInspect.ps1'), 'Must resolve real printerInspect.ps1');
+  const psSrc = fs.readFileSync(resolvedScript, 'utf8');
+  assert.ok(psSrc.includes('System.Drawing.Printing.PrinterSettings'), 'printerInspect.ps1 must query .NET PrinterSettings');
+  assert.ok(!/Invoke-Expression|Start-Process|cmd\.exe/i.test(psSrc), 'printerInspect.ps1 must stay strictly read-only');
+
+  const installedPrinters = [
+    { name: 'Canon LBP6030', isDefault: true },
+    { name: 'LABEL 8', isDefault: false },
+  ];
+
+  // 7c. Spoofed / injected printer names MUST be rejected BEFORE spawning any process
+  let execCalls: Array<{ file: string; args: string[]; opts: any }> = [];
+  let spawnCalls: Array<{ file: string; args: string[]; opts: any }> = [];
+  let unrefCount = 0;
+  let clockMs = 10_000;
+
+  const ctrl = svc.createPrinterDiagnosticsController({
+    platform: 'win32',
+    now: () => clockMs,
+    resolveScriptPath: () => resolvedScript,
+    execFile: (file: string, args: string[], opts: any, cb: any) => {
+      execCalls.push({ file, args, opts });
+      cb(
+        null,
+        JSON.stringify({
+          ok: true,
+          printerName: args[args.length - 1],
+          paperName: '50mm x 30mm',
+          paperWidthMm: 50,
+          paperHeightMm: 30,
+          landscape: false,
+          dpiX: 203,
+          dpiY: 203,
+          hardMarginXMm: 0,
+          hardMarginYMm: 0,
+        }),
+        ''
+      );
+    },
+    spawn: (file: string, args: string[], opts: any) => {
+      spawnCalls.push({ file, args, opts });
+      return {
+        on: () => {},
+        unref: () => {
+          unrefCount += 1;
+        },
+      };
+    },
+    logger: { warn() {} },
+  });
+
+  const spoofInspect = await ctrl.inspectPrinter({
+    deviceName: 'LABEL 8 $(calc.exe)',
+    installedPrinters,
+  });
+  assert.strictEqual(spoofInspect.success, false, 'Unlisted printer with shell metacharacters must be blocked');
+  assert.strictEqual(execCalls.length, 0, 'Blocked inspect must NEVER invoke powershell.exe');
+
+  const ctrlCharOpen = ctrl.openPrinterSettings({
+    deviceName: 'LABEL 8\r\ncalc',
+    mode: 'properties',
+    installedPrinters,
+  });
+  assert.strictEqual(ctrlCharOpen.success, false, 'Control characters in printer name must be blocked');
+  assert.strictEqual(spawnCalls.length, 0, 'Blocked settings open must NEVER invoke rundll32.exe');
+
+  // 7d. Valid inspectPrinter call (explicit printer & default printer fallback)
+  const okInspect = await ctrl.inspectPrinter({
+    deviceName: 'LABEL 8',
+    installedPrinters,
+  });
+  assert.strictEqual(okInspect.success, true);
+  assert.strictEqual(okInspect.printerName, 'LABEL 8');
+  assert.strictEqual(okInspect.paperName, '50mm x 30mm');
+  assert.strictEqual(okInspect.paperWidthMm, 50);
+  assert.strictEqual(okInspect.paperHeightMm, 30);
+  assert.strictEqual(okInspect.landscape, false);
+  assert.strictEqual(okInspect.dpiX, 203);
+  assert.strictEqual(execCalls.length, 1);
+  assert.strictEqual(execCalls[0].file, 'powershell.exe');
+  assert.deepStrictEqual(execCalls[0].args, [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    resolvedScript,
+    '-PrinterName',
+    'LABEL 8',
+  ]);
+  assert.strictEqual(execCalls[0].opts.windowsHide, true);
+  assert.strictEqual(execCalls[0].opts.timeout, svc.INSPECT_TIMEOUT_MS);
+  assert.strictEqual(execCalls[0].opts.shell, undefined);
+
+  const defaultInspect = await ctrl.inspectPrinter({
+    deviceName: '',
+    installedPrinters,
+  });
+  assert.strictEqual(defaultInspect.success, true);
+  assert.strictEqual(defaultInspect.printerName, 'Canon LBP6030', 'Empty deviceName must fall back to default installed printer');
+
+  // 7e. Valid openPrinterSettings (preferences /e, cooldown guard, properties /p)
+  const prefRes = ctrl.openPrinterSettings({
+    deviceName: 'LABEL 8',
+    mode: 'preferences',
+    installedPrinters,
+  });
+  assert.strictEqual(prefRes.success, true);
+  assert.strictEqual(prefRes.mode, 'preferences');
+  assert.strictEqual(spawnCalls.length, 1);
+  assert.strictEqual(spawnCalls[0].file, 'rundll32.exe');
+  assert.deepStrictEqual(spawnCalls[0].args, ['printui.dll,PrintUIEntry', '/e', '/n', 'LABEL 8']);
+  assert.strictEqual(spawnCalls[0].opts.detached, true);
+  assert.strictEqual(spawnCalls[0].opts.stdio, 'ignore');
+  assert.strictEqual(spawnCalls[0].opts.shell, undefined);
+  assert.strictEqual(unrefCount, 1);
+
+  // Rapid duplicate click within 600ms cooldown must be throttled
+  clockMs += 200;
+  const throttled = ctrl.openPrinterSettings({
+    deviceName: 'LABEL 8',
+    mode: 'properties',
+    installedPrinters,
+  });
+  assert.strictEqual(throttled.success, false, 'Rapid clicks inside cooldown window must be throttled');
+  assert.strictEqual(spawnCalls.length, 1);
+
+  // After cooldown -> properties launches with /p
+  clockMs += 700;
+  const propRes = ctrl.openPrinterSettings({
+    deviceName: 'LABEL 8',
+    mode: 'properties',
+    installedPrinters,
+  });
+  assert.strictEqual(propRes.success, true);
+  assert.strictEqual(propRes.mode, 'properties');
+  assert.deepStrictEqual(spawnCalls[1].args, ['printui.dll,PrintUIEntry', '/p', '/n', 'LABEL 8']);
+  assert.strictEqual(unrefCount, 2);
+
+  // 7f. Non-Windows platform safety
+  const linuxCtrl = svc.createPrinterDiagnosticsController({
+    platform: 'linux',
+    resolveScriptPath: () => resolvedScript,
+    execFile: () => {
+      throw new Error('Must not run on linux');
+    },
+    spawn: () => {
+      throw new Error('Must not run on linux');
+    },
+  });
+  assert.strictEqual((await linuxCtrl.inspectPrinter({ deviceName: 'LABEL 8', installedPrinters })).success, false);
+  assert.strictEqual(linuxCtrl.openPrinterSettings({ deviceName: 'LABEL 8', installedPrinters }).success, false);
+
+  console.log('   ✓ printerDiagnosticsService whitelist, PowerShell inspect, rundll32 preferences/properties & cooldown passed');
+}
+
 let completedAllTests = false;
 process.on('beforeExit', () => {
   if (!completedAllTests) {
@@ -1258,6 +1464,7 @@ async function run() {
   await testUpdateServiceResilience();
   testInstallersAndBuilderConfigs();
   await testRendererCacheGuardAndSelfHeal();
+  await testPrinterDiagnosticsService();
   completedAllTests = true;
   console.log('✅ ALL DESKTOP RESILIENCE & UPDATER UNIT TESTS PASSED.');
 }

@@ -1,0 +1,96 @@
+{
+  "packType": "labryo.simple_test_form.v1",
+  "schemaVersion": 1,
+  "meta": {
+    "packId": "custom-form-breast-discharge",
+    "titleAr": "فحص مسحة إفرازات الثدي المباشر",
+    "titleEn": "Breast Discharge Direct Examination",
+    "description": "مثال اصطناعي لفحص مسحة إفرازات الثدي بأربعة أسطر (وصف + عدد + وحدة HPF) مطابق لشكل التقرير المفتوح.",
+    "version": 1
+  },
+  "testCatalog": {
+    "id": "custom-test-breast-discharge",
+    "code": "BREAST-SWAB",
+    "name": "Breast Discharge Examination",
+    "arabicName": "مسحة إفرازات الثدي",
+    "category": "Microbiology & Swabs",
+    "price": 15000,
+    "unit": "HPF",
+    "sampleType": "Swab",
+    "tubeType": "Swab",
+    "refRangeText": "Direct Microscopic Examination"
+  },
+  "formDefinition": {
+    "bannerTitle": "BREAST DISCHARGE FOR EXAMINATION",
+    "bannerSubtitle": "",
+    "bannerStyle": "oval",
+    "bannerColor": "#d89b79",
+    "bodyLayout": "report_lines",
+    "paperPreference": "INHERIT",
+    "fontSizePx": 15,
+    "highlightAbnormal": true,
+    "showNotesField": true,
+    "fields": [
+      {
+        "key": "pus_cell",
+        "label": "Pus cell",
+        "arabicLabel": "خلايا القيح",
+        "kind": "descriptor_count_unit",
+        "unit": "HPF",
+        "normalRange": "NIL - Few (0 - 5)",
+        "descriptorOptions": ["NIL", "FEW", "MODERATE", "MANY", "NUMEROUS"],
+        "countOptions": ["0 - 2", "2 - 3", "3 - 4", "4 - 6", "6 - 8", "10 - 15", "20 - 25"],
+        "defaultDescriptor": "FEW",
+        "defaultCount": "0 - 2",
+        "abnormalDescriptors": ["MODERATE", "MANY", "NUMEROUS"],
+        "maxNormalCount": 5
+      },
+      {
+        "key": "rbcs",
+        "label": "RBCs",
+        "arabicLabel": "كريات الدم الحمراء",
+        "kind": "descriptor_count_unit",
+        "unit": "HPF",
+        "normalRange": "NIL - Few (0 - 3)",
+        "descriptorOptions": ["NIL", "FEW", "MODERATE", "MANY"],
+        "countOptions": ["0 - 1", "1 - 2", "2 - 3", "4 - 6", "8 - 10"],
+        "defaultDescriptor": "NIL",
+        "defaultCount": "",
+        "abnormalDescriptors": ["MODERATE", "MANY"],
+        "maxNormalCount": 3
+      },
+      {
+        "key": "epithelial_cell",
+        "label": "Epithelial Cell",
+        "arabicLabel": "الخلايا الظهارية",
+        "kind": "bracketed_value",
+        "normalRange": "NIL / Few (+)",
+        "options": ["NIL", "FEW", "+", "++", "+++"],
+        "defaultValue": "NIL",
+        "abnormalValues": ["+++"]
+      },
+      {
+        "key": "others",
+        "label": "Others",
+        "arabicLabel": "ملاحظات أخرى",
+        "kind": "text",
+        "normalRange": "No other findings seen",
+        "options": [
+          "NO SEEN OTHERS",
+          "No other findings seen",
+          "No fungal elements seen",
+          "Bacteria (+)",
+          "Yeast cells seen"
+        ],
+        "defaultValue": "NO SEEN OTHERS",
+        "abnormalValues": ["Bacteria (+)", "Yeast cells seen"]
+      }
+    ],
+    "normalPreset": {
+      "pus_cell": { "descriptor": "FEW", "count": "0 - 2" },
+      "rbcs": { "descriptor": "NIL", "count": "" },
+      "epithelial_cell": "NIL",
+      "others": "NO SEEN OTHERS"
+    }
+  }
+}

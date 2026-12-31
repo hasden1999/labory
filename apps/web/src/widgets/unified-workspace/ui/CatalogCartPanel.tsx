@@ -29,11 +29,43 @@ type EditingPanelTarget =
   | { kind: 'builtin'; bundle: QuickBundleDefinition }
   | null;
 
-export default function CatalogCartPanel({ workspace, onOpenSpecialModal, className }: CatalogCartPanelProps) {
+// Pass individual values so React can skip the catalog when only the patient or results change.
+function catalogInputs(w: UnifiedWorkspaceReturn) {
+  return {
+    catalogTests: w.catalogTests,
+    selectedTests: w.selectedTests,
+    addTestToCart: w.addTestToCart,
+    removeTestFromCart: w.removeTestFromCart,
+    searchQuery: w.searchQuery,
+    setSearchQuery: w.setSearchQuery,
+    selectedCategory: w.selectedCategory,
+    setSelectedCategory: w.setSelectedCategory,
+    filteredCatalog: w.filteredCatalog,
+    categoryCounts: w.categoryCounts,
+    isFavoriteTest: w.isFavoriteTest,
+    toggleFavoriteTest: w.toggleFavoriteTest,
+    applyBundle: w.applyBundle,
+    hiddenQuickBundles: w.hiddenQuickBundles,
+    hideQuickBundle: w.hideQuickBundle,
+    customPanels: w.customPanels,
+    applyPanel: w.applyPanel,
+    refreshPanels: w.refreshPanels,
+    updateCatalogTestPrice: w.updateCatalogTestPrice,
+  };
+}
+
+export default function CatalogCartPanel({ workspace, className }: CatalogCartPanelProps) {
+  return <CatalogContent {...catalogInputs(workspace)} className={className} />;
+}
+
+const CatalogContent = React.memo(function CatalogContent(
+  props: ReturnType<typeof catalogInputs> & { className?: string }
+) {
   const toast = useToast();
   const { confirm, confirmModal } = useConfirmDialog();
 
   const {
+    className,
     catalogTests = [],
     selectedTests,
     addTestToCart,
@@ -52,7 +84,8 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
     customPanels = [],
     applyPanel,
     refreshPanels,
-  } = workspace;
+    updateCatalogTestPrice,
+  } = props;
 
   const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
   const [visibleCatalogCount, setVisibleCatalogCount] = useState<number>(60);
@@ -92,8 +125,8 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
     }
     try {
       setSavingPrice(true);
-      if (workspace.updateCatalogTestPrice) {
-        await workspace.updateCatalogTestPrice(testId, num);
+      if (updateCatalogTestPrice) {
+        await updateCatalogTestPrice(testId, num);
         toast.success('تم تحديث وحفظ سعر الفحص بنجاح!');
       }
       setEditingPriceTestId(null);
@@ -116,14 +149,16 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
   );
 
   const catalogByIdMap = useMemo(() => {
+    if (!showAddPanelModal) return null;
     const map = new Map<string, any>();
     for (const t of catalogTests || []) {
       if (t && t.id) map.set(String(t.id), t);
     }
     return map;
-  }, [catalogTests]);
+  }, [catalogTests, showAddPanelModal]);
 
   const selectedTestsObjectsForPanel = useMemo(() => {
+    if (!catalogByIdMap) return [];
     return selectedTestIdsForNewPanel
       .map((id) => catalogByIdMap.get(String(id)))
       .filter(Boolean);
@@ -131,11 +166,12 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
 
   // Sum of individual test prices in the panel creation/edit modal
   const sumOfSelectedPrices = useMemo(() => {
+    if (!showAddPanelModal || !selectedTestIdsForNewPanel.length) return 0;
     const selectedSet = new Set(selectedTestIdsForNewPanel);
     return (catalogTests || [])
       .filter((t) => selectedSet.has(String(t.id)))
       .reduce((sum, t) => sum + (Number(t.price) || 0), 0);
-  }, [selectedTestIdsForNewPanel, catalogTests]);
+  }, [showAddPanelModal, selectedTestIdsForNewPanel, catalogTests]);
 
   // Auto-fill price suggestion ONLY when creating a new panel and user hasn't edited price manually
   useEffect(() => {
@@ -152,18 +188,19 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
 
   // Filter tests inside the modal (pin selected tests at the top when search is empty so editing is effortless)
   const filteredCatalogForNewPanel = useMemo(() => {
+    if (!showAddPanelModal) return [];
+    const q = panelSearchQuery.toLowerCase().trim();
     const selectedSet = new Set(selectedTestIdsForNewPanel);
-    const list = !panelSearchQuery.trim()
+    const list = !q
       ? catalogTests || []
       : (catalogTests || []).filter((t: any) => {
-          const q = panelSearchQuery.toLowerCase().trim();
           const name = (t.name || '').toLowerCase();
           const code = (t.code || '').toLowerCase();
           const arabic = (t.arabicName || '').toLowerCase();
           return name.includes(q) || code.includes(q) || arabic.includes(q) || matchesClinicalFormulaSearch(t, q);
         });
 
-    if (!panelSearchQuery.trim() && selectedSet.size > 0) {
+    if (!q && selectedSet.size > 0) {
       const pinned: any[] = [];
       const rest: any[] = [];
       for (const t of list) {
@@ -173,7 +210,7 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
       return [...pinned, ...rest];
     }
     return list;
-  }, [catalogTests, panelSearchQuery, selectedTestIdsForNewPanel]);
+  }, [showAddPanelModal, catalogTests, panelSearchQuery, selectedTestIdsForNewPanel]);
 
   const closePanelModal = useCallback(() => {
     setShowAddPanelModal(false);
@@ -1684,4 +1721,4 @@ export default function CatalogCartPanel({ workspace, onOpenSpecialModal, classN
     {confirmModal}
   </div>
   );
-}
+});

@@ -28,7 +28,9 @@ import {
   deductReagentsForCompletedTestsInTx,
   type ReagentDeductionAlert,
 } from './inventoryRepo';
-import { getSettingsSql } from './settingsLicenseRepo';
+
+import { nextResultTimestamp } from '../resultSafety';
+import { invalidateSampleQueueStatsCache } from './sampleRepo';
 
 export const CBC_HISTOGRAM_KV_PREFIX = 'cbc:histograms:';
 
@@ -839,29 +841,35 @@ const CBC_PANEL_PARAM_CODES = new Set([
 const CHEMISTRY_ALIAS_GROUPS: readonly (readonly string[])[] = [
   ['FBS', 'GLU-F'],
   ['RBS', 'GLU-R'],
-  ['GLU', 'GLUC', 'FBS', 'GLU-F', 'RBS', 'GLU-R'],
+  ['GLU', 'GLUC', 'GLU-G', 'FBS', 'GLU-F', 'RBS', 'GLU-R'],
   ['UREA', 'UR'],
-  ['CREA', 'CRE', 'CREJ', 'CREAT'],
-  ['UA', 'URIC'],
+  ['CREA', 'CRE', 'CREA-S', 'CREJ', 'CREAT'],
+  ['UA', 'UA1', 'URIC'],
   ['ALT', 'ALTL', 'GPT', 'SGPT'],
   ['AST', 'ASTL', 'GOT', 'SGOT'],
   ['ALP', 'ALKP'],
-  ['TBIL', 'T-BIL', 'TB', 'TSB'],
-  ['DBIL', 'D-BIL', 'DB', 'DIR-BIL'],
+  ['TBIL', 'T-BIL', 'T-BIL-V', 'TB', 'TSB'],
+  ['DBIL', 'D-BIL', 'D-BIL-V', 'DB', 'DIR-BIL'],
   ['IBIL', 'I-BIL', 'INDIR-BIL'],
   ['TP', 'TPROT'],
+  ['ALB', 'ALB II', 'ALB2'],
   ['CHOL', 'TC', 'CHO'],
   ['TG', 'TRIG'],
   ['HDL', 'HDL-C'],
   ['LDL', 'LDL-C'],
-  ['CA', 'CAL'],
-  ['PHOS', 'IP'],
+  ['CA', 'CA1', 'CAL'],
+  ['PHOS', 'P', 'IP'],
+  ['MG', 'MG II', 'MG-2'],
   ['FE', 'IRON'],
-  ['AMY', 'AMYL'],
+  ['FER', 'FERR', 'FER BIO', 'FERRITIN'],
+  ['AMY', 'AMYL', 'Α-AMY', 'A-AMY'],
   ['LIP', 'LIPA'],
   ['CK', 'CPK', 'CK-NAC'],
   ['CKMB', 'CK-MB'],
-  ['CRP', 'CRP-Q', 'HS-CRP'],
+  ['CRP', 'CRP II', 'CRP-Q', 'HS-CRP'],
+  ['HBA1C', 'HBA1C-1', 'HBA1C-2', 'A1C'],
+  ['K', 'POTASSIUM'],
+  ['ZINC', 'ZN'],
   ['ASO', 'ASOT'],
 ];
 
@@ -1141,7 +1149,6 @@ export async function applyIncomingResultSql(
   sample?: any;
 }> {
   const client = await ensureDbReady();
-  const lockSettings = await getSettingsSql().catch(() => null);
   let sampleDay = '';
   const forceOverwrite = Boolean(options?.forceOverwrite);
   const explicitCatalogId = testCatalogId ? String(testCatalogId).trim() : '';
@@ -1167,7 +1174,7 @@ export async function applyIncomingResultSql(
         }
         if (!sample) return { success: false, message: 'العينة غير موجودة' };
 
-        const sampleLocked = isSampleLockedForAutoOverwrite(sample, lockSettings);
+        const sampleLocked = isSampleLockedForAutoOverwrite(sample);
         if (sampleLocked && !forceOverwrite) {
           return {
             success: false,
@@ -1242,7 +1249,7 @@ export async function applyIncomingResultSql(
 
           const st = sampleTestByTestId.get(catTest.id);
           const itemLocked = Boolean(
-            st && isSampleTestLockedForAutoOverwrite(sample, st.status, lockSettings)
+            st && isSampleTestLockedForAutoOverwrite(sample, st.status)
           );
           if (itemLocked && !forceOverwrite) {
             return {
@@ -1257,6 +1264,7 @@ export async function applyIncomingResultSql(
 
           let stId = st?.id;
           const normalizedIncValue = formatSmartAnalyzerResultValue(String(inc.resultValue ?? ''));
+          if (!normalizedIncValue.trim()) return { success: false, message: 'لا يمكن تطبيق قراءة فارغة' };
           const nextStStatus = st && st.status === 'VERIFIED' && forceOverwrite ? 'VERIFIED' : 'COMPLETED';
           if (st) {
             if (itemLocked || sampleLocked) overwroteLocked = true;
@@ -1394,6 +1402,7 @@ export async function applyIncomingResultSql(
           const updatedSample = await tx.sample.update({
             where: { id: sample.id },
             data: {
+              updatedAt: nextResultTimestamp(sample),
               status: nextStatus,
               ...(shouldCreateDeviceAmendment
                 ? {
@@ -1494,6 +1503,7 @@ export async function applyIncomingResultSql(
           const code = String(row.testCode || '').trim().toUpperCase();
           if (!code) continue;
           const normalizedRowValue = formatSmartAnalyzerResultValue(String(row.resultValue ?? ''));
+          if (!normalizedRowValue.trim()) continue;
           cbcComponentMap[code] = normalizedRowValue;
 
           const mapping = mappings.find((m) => m.deviceTestCode.toUpperCase() === code);
@@ -1509,11 +1519,15 @@ export async function applyIncomingResultSql(
               sampleTestByCode
             );
 
+          // Never write a single component into the composite CBC result.
+          if (isCbcBatch && cbcRow && matchedSt?.id === cbcRow.id) {
+            pendingCbcRows.push(row);
+            continue;
+          }
           if (matchedSt) {
             const lockedItem = isSampleTestLockedForAutoOverwrite(
               sample,
-              matchedSt.status,
-              lockSettings
+              matchedSt.status
             );
             if (lockedItem && !forceOverwrite) {
               skippedVerifiedItems += 1;
@@ -1595,8 +1609,7 @@ export async function applyIncomingResultSql(
             if (existingAfterCreate) {
               const lockedExisting = isSampleTestLockedForAutoOverwrite(
                 sample,
-                existingAfterCreate.status,
-                lockSettings
+                existingAfterCreate.status
               );
               if (lockedExisting && !forceOverwrite) {
                 skippedVerifiedItems += 1;
@@ -1695,7 +1708,7 @@ export async function applyIncomingResultSql(
 
         // Apply composite CBC panel if present on sample
         if (isCbcBatch && cbcRow && Object.keys(cbcComponentMap).length > 0) {
-          const cbcLocked = isSampleTestLockedForAutoOverwrite(sample, cbcRow.status, lockSettings);
+          const cbcLocked = isSampleTestLockedForAutoOverwrite(sample, cbcRow.status);
           if (cbcLocked && !forceOverwrite) {
             skippedVerifiedItems += Math.max(1, pendingCbcRows.length);
           } else {
@@ -1858,6 +1871,7 @@ export async function applyIncomingResultSql(
         const updatedSample = await tx.sample.update({
           where: { id: sample.id },
           data: {
+            updatedAt: nextResultTimestamp(sample),
             status: nextStatus,
             ...(shouldCreateBatchAmendment
               ? {
@@ -1914,6 +1928,7 @@ export async function applyIncomingResultSql(
     'device-apply-incoming'
   );
 
+  if (outcome.success) invalidateSampleQueueStatsCache();
   return outcome;
 }
 
@@ -1980,6 +1995,9 @@ export function buildCbcSummaryFromAnalyzerItems(
   const plcrStr = plcr ? ` | P-LCR: ${plcr} %` : '';
   const plccStr = plcc ? ` | P-LCC: ${plcc} 10^3/uL` : '';
 
+  if (![rbc, hgb, hct, mcv, mch, mchc, rdw, rdwSd, plt, mpv, pdw, pdwSd, pct, plcr, plcc,
+    wbc, graP, graA, lymP, lymA, midP, midA, eos, bas, eosA, basA].some(v => v && v !== '-')) return '';
+
   const parts = [
     '[CBC - COMPLETE BLOOD COUNT & 5-PART DIFFERENTIAL]',
     `DEVICE: ${deviceId}`,
@@ -2025,16 +2043,9 @@ export function isSampleLockedForAutoOverwrite(
   }
   const statusUpper = String(sampleOrStatus.status || '').trim().toUpperCase();
   if (LOCKED_SAMPLE_STATUSES.has(statusUpper)) return true;
-  const postPrintLockActive = lockSettings?.lockReportsAfterPrint === true;
-  if (
-    postPrintLockActive &&
-    (Number(sampleOrStatus.printCount || 0) > 0 ||
-      Boolean(sampleOrStatus.printedAt) ||
-      Boolean(sampleOrStatus.verifiedAt))
-  ) {
-    return true;
-  }
-  return false;
+  // Automatic device writes are protected even when direct manual edits are allowed.
+  return Number(sampleOrStatus.printCount || 0) > 0 ||
+    Boolean(sampleOrStatus.printedAt) || Boolean(sampleOrStatus.verifiedAt);
 }
 
 export function isSampleTestLockedForAutoOverwrite(
@@ -2265,46 +2276,54 @@ async function applySingleParsedMessageSql(params: {
     };
   }
 
-  // Match items & check CBC aggregate helper lazily
-  const mappings = deviceRow?.mappings || [];
-  const sampleTestByTestId = new Map<string, any>(targetSample.tests.map((st: any) => [st.testId, st]));
-  const sampleTestByCode = new Map<string, any>(
-    targetSample.tests
-      .filter((st: any) => st.test?.code)
-      .map((st: any) => [String(st.test!.code).toUpperCase(), st])
-  );
-  const cbcRow =
-    sampleTestByCode.get('CBC') ||
-    targetSample.tests.find((st: any) => (st.test?.name || '').toUpperCase().includes('CBC'));
-
-  const lockSettings = await getSettingsSql().catch(() => null);
-  const sampleLocked = isSampleLockedForAutoOverwrite(targetSample, lockSettings);
-  const cbcRowLocked = cbcRow
-    ? isSampleTestLockedForAutoOverwrite(targetSample, cbcRow.status, lockSettings)
-    : sampleLocked;
-
-  let appliedCount = 0;
-  let conflictCount = 0;
-  const cbcComponentMap: Record<string, string> = {};
-  const autoAppliedForDeduction: Array<{ sampleTestId: string; testId: string; code: string | null }> = [];
-  const autoAuditChanges: Array<{
-    sampleTestId: string;
-    testId: string;
-    code: string | null;
-    oldValue: string | null;
-    newValue: string;
-    oldStatus: string | null;
-    newStatus: string;
-  }> = [];
-
+  const matchedId = targetSample.id;
   const fallbackAutoActor = `device:${deviceRow?.id || 'analyzer'}`;
   const autoActorId = hasActiveAuditActorScope()
     ? (getAuditActor().userId ?? fallbackAutoActor)
     : fallbackAutoActor;
 
-  await withSqliteRetry(
+  const { appliedCount, conflictCount } = await withSqliteRetry(
     () =>
       client.$transaction(async (tx: any) => {
+        // Read the lock and previous values in the write transaction, including on retries.
+        const targetSample = await tx.sample.findFirst({
+          where: { id: matchedId, isDeleted: false },
+          include: { patient: true, tests: { where: { status: { not: 'CANCELLED' } }, include: { test: true } } },
+        });
+        if (!targetSample) throw new Error('تعذّر العثور على العينة عند حفظ قراءة الجهاز');
+
+        // Match items & check CBC aggregate helper lazily
+        const mappings = deviceRow?.mappings || [];
+        const sampleTestByTestId = new Map<string, any>(targetSample.tests.map((st: any) => [st.testId, st]));
+        const sampleTestByCode = new Map<string, any>(
+          targetSample.tests
+            .filter((st: any) => st.test?.code)
+            .map((st: any) => [String(st.test!.code).toUpperCase(), st])
+        );
+        const cbcRow =
+          sampleTestByCode.get('CBC') ||
+          targetSample.tests.find((st: any) => (st.test?.name || '').toUpperCase().includes('CBC'));
+
+        const sampleLocked = isSampleLockedForAutoOverwrite(targetSample);
+        const cbcRowLocked = cbcRow
+          ? isSampleTestLockedForAutoOverwrite(targetSample, cbcRow.status)
+          : sampleLocked;
+
+        let appliedCount = 0;
+        let conflictCount = 0;
+        const cbcComponentMap: Record<string, string> = {};
+        const cbcAbsorbedIncomingIds: string[] = [];
+        const autoAppliedForDeduction: Array<{ sampleTestId: string; testId: string; code: string | null }> = [];
+        const autoAuditChanges: Array<{
+          sampleTestId: string;
+          testId: string;
+          code: string | null;
+          oldValue: string | null;
+          newValue: string;
+          oldStatus: string | null;
+          newStatus: string;
+        }> = [];
+
         if (matchedTubeId) {
           await tx.sampleTube.updateMany({
             where: {
@@ -2324,6 +2343,7 @@ async function applySingleParsedMessageSql(params: {
             multiplier: mapping?.multiplier ?? 1,
           });
 
+          if (!valStr.trim()) continue;
           cbcComponentMap[code] = valStr;
 
           const allowDirectCodeMatch = !isBlockedCatalogTargetForCategory(code, deviceRow?.category);
@@ -2339,8 +2359,8 @@ async function applySingleParsedMessageSql(params: {
           let applied = false;
           let isConflict = false;
 
-          if (matchedSt) {
-            if (isSampleTestLockedForAutoOverwrite(targetSample, matchedSt.status, lockSettings)) {
+          if (matchedSt && !(deviceRow?.category === 'CBC' && matchedSt.id === cbcRow?.id)) {
+            if (isSampleTestLockedForAutoOverwrite(targetSample, matchedSt.status)) {
               // Clinical safety: NEVER silently overwrite printed / VERIFIED / DELIVERED results
               isConflict = true;
               conflictCount += 1;
@@ -2380,7 +2400,12 @@ async function applySingleParsedMessageSql(params: {
                 code: matchedSt.test?.code ?? code ?? null,
               });
             }
-          } else if (cbcRow && deviceRow?.category === 'CBC' && cbcRowLocked) {
+          } else if (
+            cbcRow &&
+            deviceRow?.category === 'CBC' &&
+            cbcRowLocked &&
+            (matchedSt?.id === cbcRow.id || CBC_PANEL_PARAM_CODES.has(code))
+          ) {
             isConflict = true;
             conflictCount += 1;
           }
@@ -2393,7 +2418,7 @@ async function applySingleParsedMessageSql(params: {
             : item.flags ?? null;
 
           if (deviceRow) {
-            await tx.incomingResult.create({
+            const createdInc = await tx.incomingResult.create({
               data: {
                 deviceId: deviceRow.id,
                 deviceName: deviceRow.name,
@@ -2418,6 +2443,16 @@ async function applySingleParsedMessageSql(params: {
                 receivedAt: now,
               },
             });
+            if (
+              !applied &&
+              !isConflict &&
+              cbcRow &&
+              !cbcRowLocked &&
+              deviceRow.category === 'CBC' &&
+              (matchedSt?.id === cbcRow.id || CBC_PANEL_PARAM_CODES.has(code))
+            ) {
+              cbcAbsorbedIncomingIds.push(createdInc.id);
+            }
           }
         }
 
@@ -2446,6 +2481,19 @@ async function applySingleParsedMessageSql(params: {
                   }),
                 },
               });
+              if (cbcAbsorbedIncomingIds.length > 0) {
+                await tx.incomingResult.updateMany({
+                  where: { id: { in: cbcAbsorbedIncomingIds } },
+                  data: {
+                    status: 'APPLIED',
+                    matchedSampleId: targetSample.id,
+                    matchedSampleNumber: targetSample.sampleNumber,
+                    matchedTestCatalogId: cbcRow.testId,
+                    matchedSampleTestId: cbcRow.id,
+                    appliedAt: now,
+                  },
+                });
+              }
               autoAuditChanges.push({
                 sampleTestId: cbcRow.id,
                 testId: cbcRow.testId,
@@ -2490,6 +2538,7 @@ async function applySingleParsedMessageSql(params: {
           await tx.sample.update({
             where: { id: targetSample.id },
             data: {
+              updatedAt: nextResultTimestamp(targetSample),
               status: allDone
                 ? 'READY'
                 : targetSample.status === 'RECEIVED'
@@ -2547,10 +2596,12 @@ async function applySingleParsedMessageSql(params: {
             },
           });
         }
+        return { appliedCount, conflictCount };
       }, SQLITE_TX_OPTIONS),
     'device-ingest-apply'
   );
 
+  if (appliedCount > 0) invalidateSampleQueueStatsCache();
   return {
     success: true,
     deviceId: deviceRow?.id,

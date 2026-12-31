@@ -15,6 +15,8 @@ import {
   sanitizeSpecializedFormRanges,
 } from '../specializedFormRanges';
 import { sanitizePrintDesignExtensionsInPlace } from '../printDesignExtensions';
+import { sanitizeAppearancePackExtensionsInPlace } from '../appearanceThemePack';
+import { sanitizeCustomSimpleFormsRegistry } from '../customSimpleForms';
 import {
   DEFAULT_POS_RECEIPT_CONFIG,
   sanitizePosReceiptSettingsInPlace,
@@ -85,7 +87,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   phone: '',
   reportHeader: '',
   reportFooter:
-    'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية الدولية (ISO 15189).',
+    'هذا التقرير تم إخراجه وتدقيقه إلكترونياً، ويعتبر معتمداً رسمياً ومطابقاً لمواصفات الجودة المخبرية.',
   headerMode: 'DIGITAL',
   letterheadMode: 'DIGITAL_BACKGROUND',
   useLetterheadBackground: false,
@@ -113,7 +115,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: LabSettings = {
   footerContactStyle: 'ribbon',
   contactFontSize: 12.5,
   ownerCardStyle: 'signature_card',
-  accreditationBadge: 'ISO 15189 CERTIFIED',
+  accreditationBadge: '',
   enableQrCode: false,
   qrCodePosition: 'HEADER',
   qrCodeMode: 'OFFLINE_CARD',
@@ -443,6 +445,10 @@ export function hydrateSettingsFromRow(row: any | null): LabSettings {
   base.sfaReportTemplate =
     base.sfaReportTemplate === 'CLASSIC_2PAGE' ? 'CLASSIC_2PAGE' : 'ADVANCED_3PAGE';
   sanitizePrintDesignExtensionsInPlace(base);
+  sanitizeAppearancePackExtensionsInPlace(base);
+  if (base.customSimpleForms !== undefined) {
+    base.customSimpleForms = sanitizeCustomSimpleFormsRegistry(base.customSimpleForms);
+  }
   sanitizePosReceiptSettingsInPlace(base);
   sanitizeBarcodeAdvancedSettingsInPlace(base);
   base.cbcConfig = isPlainRecord(base.cbcConfig) ? base.cbcConfig : undefined;
@@ -894,6 +900,10 @@ export async function updateSettingsSql(patch: Partial<LabSettings> & Record<str
         merged.specializedFormRanges = sanitizeSpecializedFormRanges(merged.specializedFormRanges);
         merged.printerPrefs = isPlainRecord(merged.printerPrefs) ? merged.printerPrefs : undefined;
         sanitizePrintDesignExtensionsInPlace(merged);
+        sanitizeAppearancePackExtensionsInPlace(merged);
+        if (merged.customSimpleForms !== undefined) {
+          merged.customSimpleForms = sanitizeCustomSimpleFormsRegistry(merged.customSimpleForms);
+        }
         sanitizePosReceiptSettingsInPlace(merged);
         sanitizeBarcodeAdvancedSettingsInPlace(merged);
         merged.defaultLanDeviceRole = normalizePairedDeviceRole(

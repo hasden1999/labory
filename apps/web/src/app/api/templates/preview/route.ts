@@ -25,6 +25,7 @@ import { resolveLabSupervisors } from '../../../../lib/supervisors';
 import { buildReportQrPayload, generateRealQrSvg } from '../../../../lib/barcodeQr';
 import { enforceApiRbac } from '../../../../lib/rbacPolicy';
 import { safeApiErrorResponse } from '../../../../lib/safeApiError';
+import { resolveEffectiveA5AppearanceSettings } from '../../../../lib/appearanceThemePack';
 
 export const dynamic = 'force-dynamic';
 
@@ -212,12 +213,13 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
     )
   );
 
+  const a5Eff = resolveEffectiveA5AppearanceSettings(settings, paperSize);
   const defaultTop = isPreprinted || hasLetterheadBg ? 35 : 15;
   const defaultBottom = isPreprinted || hasLetterheadBg ? 25 : 15;
-  const topMm = clampMargin(settings.topMarginMm, 0, 100, defaultTop);
-  const bottomMm = clampMargin(settings.bottomMarginMm, 0, 100, defaultBottom);
-  const leftMm = clampMargin(settings.leftMarginMm, 0, 50, 12);
-  const rightMm = clampMargin(settings.rightMarginMm, 0, 50, 12);
+  const topMm = clampMargin(a5Eff.topMarginMm ?? settings.topMarginMm, 0, 100, defaultTop);
+  const bottomMm = clampMargin(a5Eff.bottomMarginMm ?? settings.bottomMarginMm, 0, 100, defaultBottom);
+  const leftMm = clampMargin(a5Eff.leftMarginMm ?? settings.leftMarginMm, 0, 50, 12);
+  const rightMm = clampMargin(a5Eff.rightMarginMm ?? settings.rightMarginMm, 0, 50, 12);
 
   const primaryCol = sanitizeCssColor(settings.primaryColor, '#0284c7');
   const formBgColor = sanitizeCssColor(settings.formBgColor, '#ffffff');
@@ -227,7 +229,7 @@ function buildPreviewHtmlDocument(mergedSettings: any, simulationMode: PreviewSi
   const borderColor = sanitizeCssColor(settings.borderColor, template === 'BLACK_WHITE' ? '#000000' : '#e2e8f0');
 
   const showLabName = settings.showLabName !== false;
-  const labNameFontSize = Number(settings.labNameFontSize) || 20;
+  const labNameFontSize = Number(a5Eff.labNameFontSize ?? settings.labNameFontSize) || 20;
   const labNameColor = sanitizeCssColor(settings.labNameColor, primaryCol);
   const labNameAlignment = settings.labNameAlignment || 'RIGHT';
   const labNameStyle = settings.labNameStyle || 'DEFAULT';

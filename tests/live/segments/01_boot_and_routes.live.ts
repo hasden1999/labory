@@ -24,7 +24,7 @@ const ALL_ROUTES: RouteCheck[] = [
   { path: '/devices/simulator', label: 'Mindray BC-30 Simulator', expectedAny: ['BC-30', 'Mindray', 'محاكي'] },
   { path: '/inventory', label: 'Reagents & Inventory', expectedAny: ['المخزون', 'الكواشف'] },
   { path: '/catalog', label: 'Test Catalog', expectedAny: ['دليل التحاليل', 'التحاليل'] },
-  { path: '/settings', label: 'Report Paper Designer V2', expectedAny: ['القالب والألوان', 'المختبر والشعار', 'الورقة والجدول'] },
+  { path: '/settings', label: 'Report Paper Designer V2', expectedAny: ['القوالب والمظهر', 'الهوية والترويسة', 'الورقة والطباعة'] },
   { path: '/whatsapp', label: 'WhatsApp Web & Outbox', expectedAny: ['واتساب', 'WhatsApp', 'الصادر'] },
   { path: '/system', label: 'System, LAN & Backup', expectedAny: ['الشبكة', 'النسخ الاحتياطي', 'السيرفر'] },
   { path: '/staff', label: 'Staff & Roles', expectedAny: ['الموظفين', 'الصلاحيات', 'المدير', 'السيرفر'] },

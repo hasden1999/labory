@@ -830,6 +830,85 @@ async function runTests() {
         'ANALYZER_FIRST layout must place barcode row before patient row on sample labels'
       );
     });
+
+    await check('Desktop printer inspection & Windows settings helpers (printHelper.ts + BarcodeSettingsPanel.tsx) work in Electron and degrade cleanly in browser', async () => {
+      const {
+        isDesktopPrinterToolsAvailable,
+        inspectDesktopPrinter,
+        openDesktopPrinterSettings,
+      } = await import('../../apps/web/src/lib/printHelper');
+
+      const origWindow = (globalThis as any).window;
+      try {
+        // 1. Browser fallback (no electronDesktop bridge)
+        (globalThis as any).window = {};
+        assert.equal(isDesktopPrinterToolsAvailable(), false);
+        const browserInspect = await inspectDesktopPrinter('LABEL 8');
+        assert.equal(browserInspect.success, false);
+        assert.equal(browserInspect.mode, 'unsupported');
+        const browserOpen = await openDesktopPrinterSettings({ deviceName: 'LABEL 8', mode: 'properties' });
+        assert.equal(browserOpen.success, false);
+        assert.equal(browserOpen.mode, 'unsupported');
+
+        // 2. Electron desktop bridge available
+        const receivedCalls: Array<{ fn: string; arg: any }> = [];
+        (globalThis as any).window = {
+          electronDesktop: {
+            inspectPrinter: async (arg: any) => {
+              receivedCalls.push({ fn: 'inspectPrinter', arg });
+              return {
+                success: true,
+                printerName: 'LABEL 8',
+                paperName: '50mm x 30mm',
+                paperWidthMm: 50,
+                paperHeightMm: 30,
+                landscape: false,
+                dpiX: 203,
+                dpiY: 203,
+                hardMarginXMm: 0,
+                hardMarginYMm: 0,
+              };
+            },
+            openPrinterSettings: async (arg: any) => {
+              receivedCalls.push({ fn: 'openPrinterSettings', arg });
+              return {
+                success: true,
+                printerName: 'LABEL 8',
+                mode: arg.mode,
+              };
+            },
+          },
+        };
+        assert.equal(isDesktopPrinterToolsAvailable(), true);
+        const deskInspect = await inspectDesktopPrinter('  LABEL 8  ');
+        assert.equal(deskInspect.success, true);
+        assert.equal(deskInspect.mode, 'electron-desktop');
+        assert.equal(deskInspect.paperWidthMm, 50);
+        assert.equal(deskInspect.paperHeightMm, 30);
+        assert.equal(deskInspect.dpiX, 203);
+
+        const deskOpen = await openDesktopPrinterSettings({ deviceName: 'LABEL 8', mode: 'properties' });
+        assert.equal(deskOpen.success, true);
+        assert.equal(deskOpen.mode, 'electron-desktop');
+        assert.equal(deskOpen.settingsMode, 'properties');
+        assert.deepEqual(receivedCalls, [
+          { fn: 'inspectPrinter', arg: { deviceName: 'LABEL 8' } },
+          { fn: 'openPrinterSettings', arg: { deviceName: 'LABEL 8', mode: 'properties' } },
+        ]);
+      } finally {
+        if (origWindow === undefined) delete (globalThis as any).window;
+        else (globalThis as any).window = origWindow;
+      }
+
+      const panelSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../apps/web/src/features/barcode-labels/ui/BarcodeSettingsPanel.tsx'),
+        'utf8'
+      );
+      assert.ok(panelSrc.includes('inspectDesktopPrinter'), 'BarcodeSettingsPanel must wire inspectDesktopPrinter');
+      assert.ok(panelSrc.includes('openDesktopPrinterSettings'), 'BarcodeSettingsPanel must wire openDesktopPrinterSettings');
+      assert.ok(panelSrc.includes('أدوات فحص وضبط طابعة ويندوز السريعة'), 'BarcodeSettingsPanel must render Windows printer diagnostics strip');
+      assert.ok(panelSrc.includes("alignItems: 'end'"), 'BarcodeSettingsPanel must align orientation/driver/print controls neatly on baseline');
+    });
   } finally {
     process.env.DATABASE_URL = prevDbUrl;
     if (prevDataDir === undefined) delete process.env.LABRYO_DATA_DIR;

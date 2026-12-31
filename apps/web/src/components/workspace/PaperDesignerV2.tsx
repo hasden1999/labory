@@ -42,7 +42,6 @@ import {
   computeDesignerSettingsDiff,
   createInitialSnapshot,
   hydrateSnapshotFromServerProfile,
-  mergeImportedSnapshot,
   resolveDesignerPrimaryCommitScope,
   snapshotToSettingsPayload,
   type DesignerCommitScope,
@@ -55,6 +54,7 @@ import Step1TemplateColors from './designer/Step1TemplateColors';
 import Step2LabIdentityLogo from './designer/Step2LabIdentityLogo';
 import Step3PaperTable from './designer/Step3PaperTable';
 import Step4SecurityReports from './designer/Step4SecurityReports';
+import { AppearancePackModal } from '../../features/appearance-packs';
 
 export { HEADER_STYLE_TO_TEMPLATE_MAP, TEMPLATE_TO_HEADER_STYLE_MAP, CBC_LAYOUT_TEMPLATES_LIST };
 
@@ -111,10 +111,8 @@ export default function PaperDesignerV2() {
   const [moreMenuOpen, setMoreMenuOpen] = useState<boolean>(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
-  // JSON Export/Import Modal
+  // JSON Export/Import Modal (Appearance-Only Theme Pack)
   const [jsonModalMode, setJsonModalMode] = useState<'export' | 'import' | null>(null);
-  const [jsonText, setJsonText] = useState<string>('');
-  const jsonFileInputRef = useRef<HTMLInputElement>(null);
 
   // Draft Isolation, Approved Baseline & Revision Freshness State (NO auto-save)
   const [approvedBaseline, setApprovedBaseline] = useState<DesignerSnapshot>(() => createInitialSnapshot(labProfile));
@@ -1221,49 +1219,15 @@ export default function PaperDesignerV2() {
     }
   };
 
-  // Export / Import Design JSON Helpers
+  // Export / Import Appearance-Only Theme Pack JSON Helpers
   const openExportJsonModal = () => {
     setMoreMenuOpen(false);
-    setJsonText(JSON.stringify(stateRef.current, null, 2));
     setJsonModalMode('export');
   };
 
   const openImportJsonModal = () => {
     setMoreMenuOpen(false);
-    setJsonText('');
     setJsonModalMode('import');
-  };
-
-  const handleDownloadJsonFile = () => {
-    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    try {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `labryo-form-design-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-    }
-    toast.success('تم تنزيل ملف تصميم الفورمة (JSON) بنجاح ✓');
-  };
-
-  const handleApplyImportedJson = () => {
-    try {
-      const parsed = JSON.parse(jsonText);
-      const merged = mergeImportedSnapshot(parsed, stateRef.current);
-      if (!merged) {
-        toast.error('الملف لا يحتوي على إعدادات فورمة صالحة');
-        return;
-      }
-      updateDesign(() => merged);
-      setJsonModalMode(null);
-      toast.success('تم استيراد التصميم وتطبيقه بنجاح (يمكنك التراجع بـ ↶ تراجع)', 'استيراد تصميم');
-    } catch {
-      toast.error('صيغة JSON غير صحيحة — يرجى التأكد من صحة النص أو الملف');
-    }
   };
 
   // Preview 1:1 Paper Geometry Calculation
@@ -2761,127 +2725,24 @@ export default function PaperDesignerV2() {
         </section>
       </div>
 
-      {/* JSON Export / Import Modal */}
+      {/* Appearance-Only JSON Pack Export / Import / Restore Modal */}
       {jsonModalMode && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.55)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
-            zIndex: 100,
+        <AppearancePackModal
+          mode={jsonModalMode}
+          currentState={state}
+          headerStyleToTemplateMap={HEADER_STYLE_TO_TEMPLATE_MAP}
+          onApplyPatch={(patch, summaryMessage) => {
+            updateDesign((prev) => ({ ...prev, ...patch }));
+            toast.success(summaryMessage, 'حزمة المظهر (JSON)');
           }}
-          onClick={() => setJsonModalMode(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: '100%',
-              maxWidth: '560px',
-              background: 'var(--bg-card)',
-              border: '1px solid var(--border-color)',
-              borderRadius: '14px',
-              padding: '18px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
-              boxShadow: '0 20px 50px rgba(0,0,0,0.28)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: '14px', color: 'var(--text-main)' }}>
-                {jsonModalMode === 'export' ? 'تصدير إعدادات التصميم (JSON)' : 'استيراد إعدادات تصميم (JSON)'}
-              </strong>
-              <button
-                type="button"
-                onClick={() => setJsonModalMode(null)}
-                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
-              >
-                <X size={17} />
-              </button>
-            </div>
-
-            {jsonModalMode === 'import' && (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                  الصق محتوى ملف JSON أو اختر ملفاً من جهازك:
-                </span>
-                <label className="btn-secondary" style={{ padding: '5px 10px', fontSize: '11px', cursor: 'pointer' }}>
-                  اختيار ملف JSON
-                  <input
-                    ref={jsonFileInputRef}
-                    type="file"
-                    accept=".json,application/json"
-                    style={{ display: 'none' }}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!f) return;
-                      const r = new FileReader();
-                      r.onload = () => setJsonText(String(r.result || ''));
-                      r.readAsText(f);
-                    }}
-                  />
-                </label>
-              </div>
-            )}
-
-            <textarea
-              dir="ltr"
-              rows={11}
-              value={jsonText}
-              readOnly={jsonModalMode === 'export'}
-              onChange={(e) => setJsonText(e.target.value)}
-              placeholder='{"headerStyle": "sana_editorial_sweep", ...}'
-              className="input-control"
-              style={{ fontFamily: 'monospace', fontSize: '11px', textAlign: 'left', resize: 'vertical' }}
-            />
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button type="button" onClick={() => setJsonModalMode(null)} className="btn-secondary" style={{ padding: '7px 14px', fontSize: '12px' }}>
-                إغلاق
-              </button>
-              {jsonModalMode === 'export' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(jsonText);
-                      toast.success('تم نسخ إعدادات التصميم إلى الحافظة ✓');
-                    }}
-                    className="btn-secondary"
-                    style={{ padding: '7px 14px', fontSize: '12px' }}
-                  >
-                    نسخ النص
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadJsonFile}
-                    className="btn-cyan-primary"
-                    style={{ padding: '7px 14px', fontSize: '12px', border: 'none', borderRadius: '8px', cursor: 'pointer' }}
-                  >
-                    تنزيل كملف JSON
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleApplyImportedJson}
-                  disabled={!jsonText.trim()}
-                  className="btn-cyan-primary"
-                  style={{ padding: '7px 16px', fontSize: '12px', border: 'none', borderRadius: '8px', cursor: 'pointer' }}
-                >
-                  تطبيق التصميم المستورد
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+          onClose={() => setJsonModalMode(null)}
+          onNotify={(type, msg, title) => {
+            if (type === 'error') toast.error(msg, title);
+            else if (type === 'warning') toast.warning(msg, title);
+            else if (type === 'info') toast.info(msg, title);
+            else toast.success(msg, title);
+          }}
+        />
       )}
 
       {/* Commit Confirmation & Concurrent Conflict Modal */}

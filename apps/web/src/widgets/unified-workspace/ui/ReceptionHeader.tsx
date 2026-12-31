@@ -68,6 +68,18 @@ function formatTodayTime(iso?: string): string {
 }
 
 export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
+  return (
+    <HeaderContent
+      activeSampleId={workspace.activeSampleId}
+      loadSampleIntoWorkspace={workspace.loadSampleIntoWorkspace}
+    />
+  );
+}
+
+const HeaderContent = React.memo(function HeaderContent({
+  activeSampleId,
+  loadSampleIntoWorkspace,
+}: Pick<UnifiedWorkspaceReturn, 'activeSampleId' | 'loadSampleIntoWorkspace'>) {
   const router = useRouter();
   const toast = useToast();
   const [isClientBrowser, setIsClientBrowser] = useState(false);
@@ -121,21 +133,40 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
     void loadTodaySamples(true);
   }, [router, loadTodaySamples]);
 
-  // Keep Today's Patients list fresh on save or LAN SSE reconnect
+  // Keep Today's Patients list fresh on save, LAN SSE sample/result events, or SSE reconnect
   useEffect(() => {
+    let sseDebounce: ReturnType<typeof setTimeout> | null = null;
     const refreshToday = () => {
+      if (sseDebounce) {
+        clearTimeout(sseDebounce);
+        sseDebounce = null;
+      }
       void loadTodaySamples(true);
+    };
+    const refreshTodayDebounced = () => {
+      if (sseDebounce) clearTimeout(sseDebounce);
+      sseDebounce = setTimeout(() => {
+        sseDebounce = null;
+        void loadTodaySamples(true);
+      }, 350);
     };
     window.addEventListener('labryo-sample-saved', refreshToday);
     window.addEventListener('labryo:sync-reconnect', refreshToday);
+    window.addEventListener('labryo:sample', refreshTodayDebounced);
+    window.addEventListener('labryo:result', refreshTodayDebounced);
     return () => {
+      if (sseDebounce) clearTimeout(sseDebounce);
       window.removeEventListener('labryo-sample-saved', refreshToday);
       window.removeEventListener('labryo:sync-reconnect', refreshToday);
+      window.removeEventListener('labryo:sample', refreshTodayDebounced);
+      window.removeEventListener('labryo:result', refreshTodayDebounced);
     };
   }, [loadTodaySamples]);
 
-  // Close Today's Patients dropdown on outside click
+  // Opening by keyboard or mouse should refresh once, even if focus and click both fire.
   useEffect(() => {
+    if (!dropdownOpen) return;
+    void loadTodaySamples(true);
     const onDocClick = (e: MouseEvent) => {
       if (comboWrapRef.current && !comboWrapRef.current.contains(e.target as Node)) {
         setDropdownOpen(false);
@@ -144,7 +175,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+  }, [dropdownOpen, loadTodaySamples]);
 
   const handleSelectTodaySample = useCallback(
     async (sampleSummary: TodaySampleSummary, mode: 'EDIT' | 'PRINT' | 'WHATSAPP' = 'EDIT') => {
@@ -155,7 +186,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
       try {
         // Flush any unsaved changes on the previously active patient first
         if (
-          workspace.activeSampleId !== sampleSummary.id &&
+          activeSampleId !== sampleSummary.id &&
           hasRegisteredIntakeFlush() &&
           hasPendingIntakeChanges()
         ) {
@@ -171,7 +202,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
           // Fall back to summary payload if single fetch fails
         }
 
-        workspace.loadSampleIntoWorkspace?.(fullSample);
+        loadSampleIntoWorkspace?.(fullSample);
         window.dispatchEvent(
           new CustomEvent('labryo-bind-saved-sample', {
             detail: { sample: fullSample, mode },
@@ -199,7 +230,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
         setLoadingSampleId(null);
       }
     },
-    [loadingSampleId, workspace, toast]
+    [loadingSampleId, activeSampleId, loadSampleIntoWorkspace, toast]
   );
 
   // Global USB Barcode Scanner listener on the main workspace ('/') -> instantly loads scanned tube's sample
@@ -231,23 +262,23 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
   });
 
   const filteredTodaySamples = useMemo(() => {
+    if (!dropdownOpen) return [];
     const q = todayQuery.trim().toLowerCase();
+    if (!q && todayFilter === 'ALL') return todaySamples;
     return todaySamples.filter((s) => {
-      const prog = getTodaySampleProgress(s);
-      if (todayFilter === 'READY' && !prog.isReady) return false;
-      if (todayFilter === 'PENDING' && prog.isReady) return false;
+      if (todayFilter !== 'ALL' && getTodaySampleProgress(s).isReady !== (todayFilter === 'READY')) return false;
       if (!q) return true;
       const pName = String(s.patient?.name || '').toLowerCase();
       const pPhone = String(s.patient?.phone || '').toLowerCase();
       const sNum = String(s.sampleNumber || s.id || '').toLowerCase();
       return pName.includes(q) || pPhone.includes(q) || sNum.includes(q);
     });
-  }, [todaySamples, todayQuery, todayFilter]);
+  }, [dropdownOpen, todaySamples, todayQuery, todayFilter]);
 
   const activeTodaySample = useMemo(() => {
-    if (!workspace.activeSampleId) return null;
-    return todaySamples.find((s) => s.id === workspace.activeSampleId) || null;
-  }, [todaySamples, workspace.activeSampleId]);
+    if (!activeSampleId) return null;
+    return todaySamples.find((s) => s.id === activeSampleId) || null;
+  }, [todaySamples, activeSampleId]);
 
   const activeDisplayLabel = useMemo(() => {
     if (dropdownOpen) return todayQuery;
@@ -352,8 +383,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
           <div
             onClick={() => {
               setDropdownOpen(true);
-              void loadTodaySamples(true);
-              setTimeout(() => searchInputRef.current?.focus(), 10);
+              searchInputRef.current?.focus();
             }}
             style={{
               width: '100%',
@@ -392,7 +422,6 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
               onFocus={() => {
                 setDropdownOpen(true);
                 setTodayQuery('');
-                void loadTodaySamples(true);
               }}
               onChange={(e) => {
                 setTodayQuery(e.target.value);
@@ -513,7 +542,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
                 ) : (
                   filteredTodaySamples.map((s) => {
                     const prog = getTodaySampleProgress(s);
-                    const isAct = workspace.activeSampleId === s.id;
+                    const isAct = activeSampleId === s.id;
                     const statusColor = prog.isReady
                       ? '#059669'
                       : prog.done > 0
@@ -658,7 +687,7 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
         >
           {todaySamples.slice(0, 6).map((s) => {
             const prog = getTodaySampleProgress(s);
-            const isAct = workspace.activeSampleId === s.id;
+            const isAct = activeSampleId === s.id;
             const shortName = String(s.patient?.name || 'مريض').split(' ').slice(0, 2).join(' ');
             return (
               <button
@@ -842,4 +871,4 @@ export default function ReceptionHeader({ workspace }: ReceptionHeaderProps) {
       </div>
     </header>
   );
-}
+});

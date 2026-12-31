@@ -392,3 +392,138 @@ export async function getDesktopPrinters(): Promise<ElectronPrinterInfo[]> {
   } catch {}
   return [];
 }
+
+export interface DesktopPrinterInspectionResult {
+  success: boolean;
+  mode: 'electron-desktop' | 'unsupported';
+  printerName?: string;
+  paperName?: string;
+  paperWidthMm?: number;
+  paperHeightMm?: number;
+  boundsWidthMm?: number;
+  boundsHeightMm?: number;
+  landscape?: boolean;
+  dpiX?: number;
+  dpiY?: number;
+  hardMarginXMm?: number;
+  hardMarginYMm?: number;
+  error?: string;
+}
+
+export interface DesktopOpenPrinterSettingsResult {
+  success: boolean;
+  mode: 'electron-desktop' | 'unsupported';
+  printerName?: string;
+  settingsMode?: 'preferences' | 'properties';
+  error?: string;
+}
+
+export function isDesktopPrinterToolsAvailable(): boolean {
+  if (typeof window === 'undefined') return false;
+  const desktop = (window as any).electronDesktop;
+  return Boolean(
+    desktop &&
+      typeof desktop.inspectPrinter === 'function' &&
+      typeof desktop.openPrinterSettings === 'function'
+  );
+}
+
+export async function inspectDesktopPrinter(
+  deviceName?: string
+): Promise<DesktopPrinterInspectionResult> {
+  if (typeof window === 'undefined') {
+    return {
+      success: false,
+      mode: 'unsupported',
+      error: 'فحص إعدادات الطابعة متاح فقط داخل تطبيق سطح المكتب.',
+    };
+  }
+  try {
+    const desktop = (window as any).electronDesktop;
+    if (!desktop || typeof desktop.inspectPrinter !== 'function') {
+      return {
+        success: false,
+        mode: 'unsupported',
+        error: 'فحص الطابعة غير متاح في المتصفح — يتطلب تطبيق سطح المكتب.',
+      };
+    }
+    const res = await desktop.inspectPrinter({
+      deviceName: typeof deviceName === 'string' ? deviceName.trim() : '',
+    });
+    if (res && res.success) {
+      return {
+        success: true,
+        mode: 'electron-desktop',
+        printerName: typeof res.printerName === 'string' ? res.printerName : '',
+        paperName: typeof res.paperName === 'string' ? res.paperName : '',
+        paperWidthMm: Number.isFinite(Number(res.paperWidthMm)) ? Number(res.paperWidthMm) : 0,
+        paperHeightMm: Number.isFinite(Number(res.paperHeightMm)) ? Number(res.paperHeightMm) : 0,
+        ...(Number.isFinite(Number(res.boundsWidthMm)) ? { boundsWidthMm: Number(res.boundsWidthMm) } : {}),
+        ...(Number.isFinite(Number(res.boundsHeightMm)) ? { boundsHeightMm: Number(res.boundsHeightMm) } : {}),
+        landscape: Boolean(res.landscape),
+        dpiX: Number.isFinite(Number(res.dpiX)) ? Number(res.dpiX) : 0,
+        dpiY: Number.isFinite(Number(res.dpiY)) ? Number(res.dpiY) : 0,
+        hardMarginXMm: Number.isFinite(Number(res.hardMarginXMm)) ? Number(res.hardMarginXMm) : 0,
+        hardMarginYMm: Number.isFinite(Number(res.hardMarginYMm)) ? Number(res.hardMarginYMm) : 0,
+      };
+    }
+    return {
+      success: false,
+      mode: 'electron-desktop',
+      error: res?.error || 'تعذر قراءة إعدادات الطابعة من ويندوز.',
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      mode: 'electron-desktop',
+      error: err?.message || 'حدث خطأ أثناء فحص إعدادات الطابعة.',
+    };
+  }
+}
+
+export async function openDesktopPrinterSettings(params?: {
+  deviceName?: string;
+  mode?: 'preferences' | 'properties';
+}): Promise<DesktopOpenPrinterSettingsResult> {
+  if (typeof window === 'undefined') {
+    return {
+      success: false,
+      mode: 'unsupported',
+      error: 'فتح إعدادات الطابعة متاح فقط داخل تطبيق سطح المكتب.',
+    };
+  }
+  try {
+    const desktop = (window as any).electronDesktop;
+    if (!desktop || typeof desktop.openPrinterSettings !== 'function') {
+      return {
+        success: false,
+        mode: 'unsupported',
+        error: 'فتح إعدادات الطابعة غير متاح في المتصفح — يتطلب تطبيق سطح المكتب.',
+      };
+    }
+    const safeMode = params?.mode === 'properties' ? 'properties' : 'preferences';
+    const res = await desktop.openPrinterSettings({
+      deviceName: typeof params?.deviceName === 'string' ? params.deviceName.trim() : '',
+      mode: safeMode,
+    });
+    if (res && res.success) {
+      return {
+        success: true,
+        mode: 'electron-desktop',
+        printerName: typeof res.printerName === 'string' ? res.printerName : '',
+        settingsMode: safeMode,
+      };
+    }
+    return {
+      success: false,
+      mode: 'electron-desktop',
+      error: res?.error || 'تعذر فتح نافذة إعدادات الطابعة في ويندوز.',
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      mode: 'electron-desktop',
+      error: err?.message || 'حدث خطأ أثناء فتح إعدادات الطابعة.',
+    };
+  }
+}

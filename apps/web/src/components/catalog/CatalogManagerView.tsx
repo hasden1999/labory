@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   Wrench,
   Calculator,
+  FileJson,
 } from 'lucide-react';
 import { toEnglishDigits, formatTestDisplayName } from '../../lib/formatters';
 import {
@@ -46,6 +47,12 @@ import {
   type SpecializedFormRangeKey,
 } from '../../lib/specializedFormRanges';
 import type { ReferenceRangeItem } from './ReferenceRangesEditor';
+import { listCustomSimpleFormsFromSettings } from '../../lib/customSimpleForms';
+
+const CustomSimpleFormPackModal = dynamicImport(
+  () => import('../../features/custom-simple-forms').then((m) => m.CustomSimpleFormPackModal),
+  { ssr: false }
+);
 
 const ReferenceRangesEditor = dynamicImport(() => import('./ReferenceRangesEditor'), {
   ssr: false,
@@ -163,8 +170,13 @@ export interface CatalogManagerViewProps {
 export default function CatalogManagerView({ embedded = false }: CatalogManagerViewProps) {
   const router = useRouter();
   const toast = useToast();
-  const { labProfile } = useLab();
+  const { labProfile, applyServerSettingsSnapshot } = useLab();
   const currency = labProfile?.currency || 'د.ع';
+  const [showCustomFormPackModal, setShowCustomFormPackModal] = useState(false);
+  const customSimpleFormsCount = useMemo(
+    () => listCustomSimpleFormsFromSettings(labProfile).length,
+    [labProfile]
+  );
 
   const [returnToPath, setReturnToPath] = useState<string | null>(null);
   const autoOpenedRangesRef = useRef<string | null>(null);
@@ -1201,6 +1213,42 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
           >
             <Wrench size={14} />
             <span>أدوات تحديث الدليل</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowCustomFormPackModal(true)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '7px 13px',
+              borderRadius: '8px',
+              border: '1px solid rgba(15, 118, 110, 0.42)',
+              backgroundColor: 'rgba(15, 118, 110, 0.08)',
+              color: '#0f766e',
+              fontSize: '12.5px',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            <FileJson size={14} />
+            <span>فحوصات JSON مخصصة</span>
+            {customSimpleFormsCount > 0 && (
+              <span
+                dir="ltr"
+                style={{
+                  padding: '1px 6px',
+                  borderRadius: '999px',
+                  backgroundColor: '#0f766e',
+                  color: '#ffffff',
+                  fontSize: '11px',
+                  fontWeight: 900,
+                }}
+              >
+                {customSimpleFormsCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -2495,6 +2543,28 @@ export default function CatalogManagerView({ embedded = false }: CatalogManagerV
           isOpen={Boolean(specializedCustomizerKey)}
           formKey={specializedCustomizerKey}
           onClose={() => setSpecializedCustomizerKey(null)}
+        />
+      )}
+
+      {showCustomFormPackModal && (
+        <CustomSimpleFormPackModal
+          isOpen={showCustomFormPackModal}
+          labProfile={labProfile}
+          catalogTests={tests}
+          onClose={() => setShowCustomFormPackModal(false)}
+          onRefreshCatalogAndSettings={async (savedSettings) => {
+            if (savedSettings) {
+              applyServerSettingsSnapshot(savedSettings);
+            }
+            catalogCache.clear?.();
+            await loadCatalog(true, true);
+          }}
+          onNotify={(type, msg, title) => {
+            if (type === 'error') toast.error(msg, title);
+            else if (type === 'warning') toast.warning(msg, title);
+            else if (type === 'info') toast.info(msg, title);
+            else toast.success(msg, title);
+          }}
         />
       )}
     </div>

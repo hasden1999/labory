@@ -315,7 +315,10 @@ export const segment02IntakeAndCalculations: LiveSegmentDef = {
           const row = Array.from(document.querySelectorAll('.results-grid-row')).find(r => /\bFSH\b/.test((r as HTMLElement).innerText))!;
           return row.querySelector<HTMLInputElement>('input[data-shift-nav="result"]')!;
         });
-        await input.click({ clickCount: 3 });
+        await input.evaluate(el => {
+          el.focus();
+          el.select();
+        });
         await ctx.page.keyboard.type('2');
         await ctx.page.waitForFunction(el => el.value === '2', {}, input);
         assert.deepEqual(await fshFlags(), gender === 'MALE' ? ['✓'] : []);

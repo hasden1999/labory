@@ -5028,13 +5028,14 @@ function buildElectronPrintOptions(rawUrl, printOptions) {
       };
     }
 
-    electronPrintOpts.scaleFactor = 100;
     if (barcodeDriverMode === 'USE_DRIVER_DEFAULTS') {
+      electronPrintOpts.margins = { marginType: 'custom', top: 0, bottom: 0, left: 0, right: 0 };
       const electronMajor = parseInt(String(process?.versions?.electron || '').split('.')[0], 10);
       if (Number.isFinite(electronMajor) && electronMajor >= 41) {
         electronPrintOpts.usePrinterDefaultPageSize = true;
       }
     } else if (barcodeDriverMode === 'FORCE_LANDSCAPE') {
+      electronPrintOpts.scaleFactor = 100;
       electronPrintOpts.landscape = true;
       if (effectiveBarcodePageSize) {
         electronPrintOpts.pageSize = {
@@ -5043,6 +5044,7 @@ function buildElectronPrintOptions(rawUrl, printOptions) {
         };
       }
     } else {
+      electronPrintOpts.scaleFactor = 100;
       electronPrintOpts.landscape = false;
       if (effectiveBarcodePageSize) {
         electronPrintOpts.pageSize = effectiveBarcodePageSize;
@@ -6370,6 +6372,78 @@ ipcMain.handle('pos:open-cash-drawer', async (event, payload = {}) => {
       success: false,
       error: err?.message || 'تعذر فتح درج النقد.',
     };
+  }
+});
+
+let _printerDiagnosticsController = null;
+function getPrinterDiagnosticsController() {
+  if (!_printerDiagnosticsController) {
+    const { createPrinterDiagnosticsController } = require('./services/printerDiagnosticsService');
+    _printerDiagnosticsController = createPrinterDiagnosticsController({
+      isPackaged: Boolean(app && app.isPackaged),
+      resourcesPath: process.resourcesPath || '',
+      baseDir: path.join(__dirname, 'services'),
+      logger: console,
+    });
+  }
+  return _printerDiagnosticsController;
+}
+
+async function resolveVerifiedPrintersForIpc(event, blockedErrorAr) {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents || mainWindow.webContents.isDestroyed()) {
+    return { ok: false, error: 'No main window' };
+  }
+  const recovery = getRecoveryService();
+  const senderUrl = getIpcSenderUrl(event);
+  const allowedLoopback = recovery.isAllowedLoopbackSenderUrl(senderUrl, WEB_PORT);
+  const allowedLan = Boolean(
+    isLanClientMode && lanServerOrigin && isExactUrlOriginMatch(senderUrl, lanServerOrigin)
+  );
+  if (!allowedLoopback && !allowedLan) {
+    console.warn('[Desktop Security] Printer diagnostics IPC blocked sender:', senderUrl);
+    return { ok: false, error: blockedErrorAr };
+  }
+  const wc = mainWindow.webContents;
+  const rawList =
+    typeof wc.getPrintersAsync === 'function'
+      ? await wc.getPrintersAsync()
+      : typeof wc.getPrinters === 'function'
+        ? wc.getPrinters()
+        : [];
+  const installedPrinters = (Array.isArray(rawList) ? rawList : []).map((p) => ({
+    name: String(p.name || ''),
+    displayName: String(p.displayName || p.name || ''),
+    isDefault: Boolean(p.isDefault),
+  }));
+  return { ok: true, installedPrinters };
+}
+
+ipcMain.handle('printer:inspect', async (event, payload = {}) => {
+  try {
+    const gate = await resolveVerifiedPrintersForIpc(event, 'فحص إعدادات الطابعة غير مسموح من هذا المصدر.');
+    if (!gate.ok) return { success: false, error: gate.error };
+    const safePayload = payload && typeof payload === 'object' ? payload : {};
+    return await getPrinterDiagnosticsController().inspectPrinter({
+      deviceName: typeof safePayload.deviceName === 'string' ? safePayload.deviceName : '',
+      installedPrinters: gate.installedPrinters,
+    });
+  } catch (err) {
+    return { success: false, error: err?.message || 'تعذر فحص إعدادات الطابعة.' };
+  }
+});
+
+ipcMain.handle('printer:open-settings', async (event, payload = {}) => {
+  try {
+    const gate = await resolveVerifiedPrintersForIpc(event, 'فتح إعدادات الطابعة غير مسموح من هذا المصدر.');
+    if (!gate.ok) return { success: false, error: gate.error };
+    const safePayload = payload && typeof payload === 'object' ? payload : {};
+    return getPrinterDiagnosticsController().openPrinterSettings({
+      deviceName: typeof safePayload.deviceName === 'string' ? safePayload.deviceName : '',
+      mode: typeof safePayload.mode === 'string' ? safePayload.mode : 'preferences',
+      installedPrinters: gate.installedPrinters,
+    });
+  } catch (err) {
+    return { success: false, error: err?.message || 'تعذر فتح نافذة إعدادات الطابعة.' };
   }
 });
 

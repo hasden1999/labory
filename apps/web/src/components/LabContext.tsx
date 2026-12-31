@@ -326,7 +326,7 @@ export const DEFAULT_LAB_PROFILE: LabProfile = {
   qrCodeMode: 'OFFLINE_CARD',
   showBarcode: false,
   barcodePosition: 'HEADER',
-  accreditationBadge: 'ISO 15189 Certified Lab',
+  accreditationBadge: '',
   isConfigured: false,
   serverBaseUrl: '',
   fontFamily: 'Alexandria',

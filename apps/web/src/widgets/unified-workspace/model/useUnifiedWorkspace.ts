@@ -866,8 +866,12 @@ export function useUnifiedWorkspace(): UnifiedWorkspaceReturn {
   const addDoctorDirectly = useCallback((doctor: any) => {
     if (!doctor || !doctor.id) return;
     setDoctors((prev) => {
-      const existing = prev.find((d) => d.id === doctor.id);
-      if (existing) return prev;
+      const idx = prev.findIndex((d) => String(d.id) === String(doctor.id));
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...doctor };
+        return next;
+      }
       return [doctor, ...prev];
     });
   }, []);
